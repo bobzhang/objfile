@@ -1,0 +1,154 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "bobzhang/objfile/pe"
+
+import {
+  "bobzhang/objfile/dwarf",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const IMAGE_DIRECTORY_ENTRY_BASERELOC : Int32 = 5
+
+pub const IMAGE_DIRECTORY_ENTRY_DEBUG : Int32 = 6
+
+pub const IMAGE_DIRECTORY_ENTRY_EXPORT : Int32 = 0
+
+pub const IMAGE_DIRECTORY_ENTRY_IMPORT : Int32 = 1
+
+pub const IMAGE_FILE_MACHINE_AMD64 : UInt16 = 0x8664
+
+pub const IMAGE_FILE_MACHINE_ARM64 : UInt16 = 0xAA64
+
+pub const IMAGE_FILE_MACHINE_ARMNT : UInt16 = 0x01C4
+
+pub const IMAGE_FILE_MACHINE_I386 : UInt16 = 0x014C
+
+pub const IMAGE_FILE_MACHINE_RISCV128 : UInt16 = 0x5128
+
+pub const IMAGE_FILE_MACHINE_RISCV32 : UInt16 = 0x5032
+
+pub const IMAGE_FILE_MACHINE_RISCV64 : UInt16 = 0x5064
+
+pub const IMAGE_FILE_MACHINE_UNKNOWN : UInt16 = 0x0000
+
+pub const IMAGE_SCN_CNT_CODE : UInt32 = 0x0000_0020
+
+pub const IMAGE_SCN_CNT_INITIALIZED_DATA : UInt32 = 0x0000_0040
+
+pub const IMAGE_SCN_CNT_UNINITIALIZED_DATA : UInt32 = 0x0000_0080
+
+pub const IMAGE_SCN_MEM_EXECUTE : UInt32 = 0x2000_0000
+
+pub const IMAGE_SCN_MEM_READ : UInt32 = 0x4000_0000
+
+pub const IMAGE_SCN_MEM_WRITE : UInt32 = 0x8000_0000
+
+pub fn parse(BytesView) -> File raise PeError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror PeError {
+  Format(String)
+}
+pub fn PeError::equal(Self, Self) -> Bool
+pub fn PeError::to_string(Self) -> String
+pub impl Show for PeError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct DataDirectory {
+  virtual_address : UInt32
+  size : UInt32
+}
+pub fn DataDirectory::equal(Self, Self) -> Bool
+
+pub struct File {
+  header : FileHeader
+  optional_header : OptionalHeader?
+  sections : Array[Section]
+  symbols : Array[Symbol]
+}
+pub fn File::dwarf(Self) -> @dwarf.Data raise PeError
+pub fn File::imported_libraries(Self) -> Array[String] raise PeError
+pub fn File::imported_symbols(Self) -> Array[String] raise PeError
+pub fn File::section(Self, String) -> Section?
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FileHeader {
+  machine : UInt16
+  number_of_sections : UInt16
+  time_date_stamp : UInt32
+  pointer_to_symbol_table : UInt32
+  number_of_symbols : UInt32
+  size_of_optional_header : UInt16
+  characteristics : UInt16
+}
+pub fn FileHeader::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct OptionalHeader {
+  magic : UInt16
+  is_pe64 : Bool
+  major_linker_version : Byte
+  minor_linker_version : Byte
+  size_of_code : UInt32
+  size_of_initialized_data : UInt32
+  size_of_uninitialized_data : UInt32
+  address_of_entry_point : UInt32
+  base_of_code : UInt32
+  base_of_data : UInt32
+  image_base : UInt64
+  section_alignment : UInt32
+  file_alignment : UInt32
+  size_of_image : UInt32
+  size_of_headers : UInt32
+  checksum : UInt32
+  subsystem : UInt16
+  dll_characteristics : UInt16
+  size_of_stack_reserve : UInt64
+  size_of_stack_commit : UInt64
+  size_of_heap_reserve : UInt64
+  size_of_heap_commit : UInt64
+  loader_flags : UInt32
+  number_of_rva_and_sizes : UInt32
+  data_directories : Array[DataDirectory]
+}
+pub fn OptionalHeader::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Reloc {
+  virtual_address : UInt32
+  symbol_table_index : UInt32
+  reloc_type : UInt16
+}
+pub fn Reloc::equal(Self, Self) -> Bool
+
+pub struct Section {
+  name : String
+  virtual_size : UInt32
+  virtual_address : UInt32
+  size : UInt32
+  offset : UInt32
+  pointer_to_relocations : UInt32
+  pointer_to_line_numbers : UInt32
+  number_of_relocations : UInt16
+  number_of_line_numbers : UInt16
+  characteristics : UInt32
+  relocs : Array[Reloc]
+  // private fields
+}
+pub fn Section::data(Self) -> Bytes raise PeError
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Symbol {
+  name : String
+  value : UInt32
+  section_number : Int16
+  sym_type : UInt16
+  storage_class : Byte
+}
+pub fn Symbol::equal(Self, Self) -> Bool
+
+// Type aliases
+
+// Traits

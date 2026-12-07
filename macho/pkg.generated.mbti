@@ -1,0 +1,187 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "bobzhang/objfile/macho"
+
+import {
+  "bobzhang/objfile/dwarf",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const CPU_386 : UInt32 = 7
+
+pub const CPU_AMD64 : UInt32 = 0x0100_0007
+
+pub const CPU_ARM : UInt32 = 12
+
+pub const CPU_ARM64 : UInt32 = 0x0100_000C
+
+pub const CPU_PPC : UInt32 = 18
+
+pub const CPU_PPC64 : UInt32 = 0x0100_0012
+
+pub const LC_DYSYMTAB : UInt32 = 0x0B
+
+pub const LC_LOAD_DYLIB : UInt32 = 0x0C
+
+pub const LC_RPATH : UInt32 = 0x8000_001C
+
+pub const LC_SEGMENT : UInt32 = 0x01
+
+pub const LC_SEGMENT_64 : UInt32 = 0x19
+
+pub const LC_SYMTAB : UInt32 = 0x02
+
+pub const MAGIC_32 : UInt32 = 0xFEED_FACE
+
+pub const MAGIC_64 : UInt32 = 0xFEED_FACF
+
+pub const MAGIC_FAT : UInt32 = 0xCAFE_BABE
+
+pub const TYPE_BUNDLE : UInt32 = 8
+
+pub const TYPE_DYLIB : UInt32 = 6
+
+pub const TYPE_EXEC : UInt32 = 2
+
+pub const TYPE_OBJ : UInt32 = 1
+
+pub fn parse(BytesView) -> File raise MachoError
+
+pub fn parse_fat(BytesView) -> FatFile raise MachoError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror MachoError {
+  Format(String)
+  NotFat
+}
+pub fn MachoError::equal(Self, Self) -> Bool
+pub fn MachoError::to_string(Self) -> String
+pub impl Show for MachoError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Dylib {
+  name : String
+  time : UInt32
+  current_version : UInt32
+  compat_version : UInt32
+}
+pub fn Dylib::equal(Self, Self) -> Bool
+
+pub struct Dysymtab {
+  ilocalsym : UInt32
+  nlocalsym : UInt32
+  iextdefsym : UInt32
+  nextdefsym : UInt32
+  iundefsym : UInt32
+  nundefsym : UInt32
+  indirect_syms : Array[UInt32]
+}
+
+pub struct FatArch {
+  cpu : UInt32
+  sub_cpu : UInt32
+  offset : UInt32
+  size : UInt32
+  align : UInt32
+  file : File
+}
+
+pub struct FatFile {
+  magic : UInt32
+  arches : Array[FatArch]
+}
+
+pub struct File {
+  header : FileHeader
+  big_endian : Bool
+  segments : Array[Segment]
+  sections : Array[Section]
+  dylibs : Array[Dylib]
+  rpaths : Array[String]
+  symtab : Symtab?
+  dysymtab : Dysymtab?
+}
+pub fn File::dwarf(Self) -> @dwarf.Data raise MachoError
+pub fn File::imported_libraries(Self) -> Array[String]
+pub fn File::imported_symbols(Self) -> Array[String] raise MachoError
+pub fn File::section(Self, String) -> Section?
+pub fn File::segment(Self, String) -> Segment?
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FileHeader {
+  magic : UInt32
+  cpu : UInt32
+  sub_cpu : UInt32
+  file_type : UInt32
+  ncmd : UInt32
+  cmdsz : UInt32
+  flags : UInt32
+}
+pub fn FileHeader::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Reloc {
+  addr : UInt32
+  value : UInt32
+  reloc_type : Byte
+  len : Byte
+  pcrel : Bool
+  is_extern : Bool
+  scattered : Bool
+}
+pub fn Reloc::equal(Self, Self) -> Bool
+
+pub struct Section {
+  name : String
+  seg : String
+  addr : UInt64
+  size : UInt64
+  offset : UInt32
+  align : UInt32
+  reloff : UInt32
+  nreloc : UInt32
+  flags : UInt32
+  relocs : Array[Reloc]
+  // private fields
+}
+pub fn Section::data(Self) -> Bytes raise MachoError
+
+pub struct Segment {
+  cmd : UInt32
+  len : UInt32
+  name : String
+  addr : UInt64
+  memsz : UInt64
+  offset : UInt64
+  filesz : UInt64
+  maxprot : UInt32
+  prot : UInt32
+  nsect : UInt32
+  flag : UInt32
+  // private fields
+}
+pub fn Segment::data(Self) -> Bytes raise MachoError
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Symbol {
+  name : String
+  sym_type : Byte
+  sect : Byte
+  desc : UInt16
+  value : UInt64
+}
+pub fn Symbol::equal(Self, Self) -> Bool
+
+pub struct Symtab {
+  symoff : UInt32
+  nsyms : UInt32
+  stroff : UInt32
+  strsize : UInt32
+  syms : Array[Symbol]
+}
+
+// Type aliases
+
+// Traits

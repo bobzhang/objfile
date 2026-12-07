@@ -1,0 +1,12 @@
+import {
+  "moonbitlang/core/builtin",
+  "moonbitlang/core/debug",
+  "bobzhang/objfile/dwarf",
+  "bobzhang/objfile/elf",
+  "bobzhang/objfile/macho",
+  "bobzhang/objfile/pe",
+}
+
+import {
+  "moonbitlang/core/test",
+} for "test"

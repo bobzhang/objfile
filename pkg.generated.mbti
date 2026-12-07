@@ -1,0 +1,66 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "bobzhang/objfile"
+
+import {
+  "bobzhang/objfile/dwarf",
+  "bobzhang/objfile/elf",
+  "bobzhang/objfile/macho",
+  "bobzhang/objfile/pe",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn parse(BytesView) -> ObjectFile raise ObjfileError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror ObjfileError {
+  UnknownFormat
+  Elf(@elf.ElfError)
+  MachO(@macho.MachoError)
+  Pe(@pe.PeError)
+}
+pub fn ObjfileError::equal(Self, Self) -> Bool
+pub fn ObjfileError::to_string(Self) -> String
+pub impl Show for ObjfileError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Format {
+  Elf
+  MachO
+  MachOFat
+  Pe
+}
+pub fn Format::equal(Self, Self) -> Bool
+
+pub(all) enum ObjectFile {
+  Elf(@elf.File)
+  MachO(@macho.File)
+  MachOFat(@macho.FatFile)
+  Pe(@pe.File)
+}
+pub fn ObjectFile::dwarf(Self) -> @dwarf.Data raise ObjfileError
+pub fn ObjectFile::format(Self) -> Format
+pub fn ObjectFile::sections(Self) -> Array[SectionSummary]
+pub fn ObjectFile::symbols(Self) -> Array[SymbolSummary] raise ObjfileError
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SectionSummary {
+  name : String
+  addr : UInt64
+  size : UInt64
+}
+pub fn SectionSummary::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SymbolSummary {
+  name : String
+  addr : UInt64
+  size : UInt64
+}
+pub fn SymbolSummary::equal(Self, Self) -> Bool
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,203 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "bobzhang/objfile/elf"
+
+import {
+  "bobzhang/objfile/dwarf",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const DT_NEEDED : UInt64 = 1
+
+pub const DT_RPATH : UInt64 = 15
+
+pub const DT_RUNPATH : UInt64 = 29
+
+pub const DT_SONAME : UInt64 = 14
+
+pub const EM_386 : UInt16 = 3
+
+pub const EM_AARCH64 : UInt16 = 183
+
+pub const EM_ARM : UInt16 = 40
+
+pub const EM_LOONGARCH : UInt16 = 258
+
+pub const EM_MIPS : UInt16 = 8
+
+pub const EM_PPC : UInt16 = 20
+
+pub const EM_PPC64 : UInt16 = 21
+
+pub const EM_RISCV : UInt16 = 243
+
+pub const EM_S390 : UInt16 = 22
+
+pub const EM_SPARCV9 : UInt16 = 43
+
+pub const EM_X86_64 : UInt16 = 62
+
+pub const ET_CORE : UInt16 = 4
+
+pub const ET_DYN : UInt16 = 3
+
+pub const ET_EXEC : UInt16 = 2
+
+pub const ET_NONE : UInt16 = 0
+
+pub const ET_REL : UInt16 = 1
+
+pub const PT_DYNAMIC : UInt32 = 2
+
+pub const PT_INTERP : UInt32 = 3
+
+pub const PT_LOAD : UInt32 = 1
+
+pub const PT_NOTE : UInt32 = 4
+
+pub const PT_PHDR : UInt32 = 6
+
+pub const PT_TLS : UInt32 = 7
+
+pub const SHF_ALLOC : UInt64 = 0x2
+
+pub const SHF_COMPRESSED : UInt64 = 0x800
+
+pub const SHF_EXECINSTR : UInt64 = 0x4
+
+pub const SHF_WRITE : UInt64 = 0x1
+
+pub const SHN_LORESERVE : UInt16 = 0xFF00
+
+pub const SHN_UNDEF : UInt16 = 0
+
+pub const SHN_XINDEX : UInt16 = 0xFFFF
+
+pub const SHT_DYNAMIC : UInt32 = 6
+
+pub const SHT_DYNSYM : UInt32 = 11
+
+pub const SHT_NOBITS : UInt32 = 8
+
+pub const SHT_NOTE : UInt32 = 7
+
+pub const SHT_NULL : UInt32 = 0
+
+pub const SHT_PROGBITS : UInt32 = 1
+
+pub const SHT_REL : UInt32 = 9
+
+pub const SHT_RELA : UInt32 = 4
+
+pub const SHT_STRTAB : UInt32 = 3
+
+pub const SHT_SYMTAB : UInt32 = 2
+
+pub const STB_GLOBAL : Byte = b'\x01'
+
+pub const STB_LOCAL : Byte = b'\x00'
+
+pub const STB_WEAK : Byte = b'\x02'
+
+pub fn parse(BytesView) -> File raise ElfError
+
+pub fn st_bind(Byte) -> Byte
+
+pub fn st_type(Byte) -> Byte
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror ElfError {
+  Format(String)
+  NoSymbols
+}
+pub fn ElfError::equal(Self, Self) -> Bool
+pub fn ElfError::to_string(Self) -> String
+pub impl Show for ElfError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Class {
+  Elf32
+  Elf64
+}
+pub fn Class::equal(Self, Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DataOrder {
+  LittleEndian
+  BigEndian
+}
+pub fn DataOrder::equal(Self, Self) -> Bool
+
+pub struct File {
+  header : FileHeader
+  sections : Array[Section]
+  progs : Array[Prog]
+}
+pub fn File::dwarf(Self) -> @dwarf.Data raise ElfError
+pub fn File::dyn_string(Self, UInt64) -> Array[String] raise ElfError
+pub fn File::dyn_value(Self, UInt64) -> Array[UInt64] raise ElfError
+pub fn File::dynamic_symbols(Self) -> Array[Symbol] raise ElfError
+pub fn File::imported_libraries(Self) -> Array[String] raise ElfError
+pub fn File::imported_symbols(Self) -> Array[String] raise ElfError
+pub fn File::section(Self, String) -> Section?
+pub fn File::section_by_type(Self, UInt32) -> Section?
+pub fn File::symbols(Self) -> Array[Symbol] raise ElfError
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FileHeader {
+  elf_class : Class
+  data_order : DataOrder
+  version : Byte
+  osabi : Byte
+  abi_version : Byte
+  elf_type : UInt16
+  machine : UInt16
+  entry : UInt64
+}
+pub fn FileHeader::equal(Self, Self) -> Bool
+
+pub struct Prog {
+  prog_type : UInt32
+  flags : UInt32
+  off : UInt64
+  vaddr : UInt64
+  paddr : UInt64
+  filesz : UInt64
+  memsz : UInt64
+  align : UInt64
+  // private fields
+}
+pub fn Prog::data(Self) -> Bytes raise ElfError
+
+pub struct Section {
+  name : String
+  sec_type : UInt32
+  flags : UInt64
+  addr : UInt64
+  offset : UInt64
+  size : UInt64
+  file_size : UInt64
+  link : UInt32
+  info : UInt32
+  addralign : UInt64
+  entsize : UInt64
+  // private fields
+}
+pub fn Section::data(Self) -> Bytes raise ElfError
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Symbol {
+  name : String
+  info : Byte
+  other : Byte
+  section : UInt16
+  value : UInt64
+  size : UInt64
+}
+pub fn Symbol::equal(Self, Self) -> Bool
+
+// Type aliases
+
+// Traits
