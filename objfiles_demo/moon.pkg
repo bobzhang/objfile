@@ -1,0 +1,21 @@
+import {
+  "moonbitlang/core/builtin",
+  "bobzhang/objfile",
+  "bobzhang/objfile/dwarf",
+  "bobzhang/objfile/elf",
+  "bobzhang/objfile/macho",
+  "bobzhang/objfile/pe",
+}
+
+import {
+  "moonbitlang/core/json",
+  "moonbitlang/core/test",
+} for "test"
+
+supported_targets = "js"
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: { "js": { "format": "esm" } },
+)

@@ -1,0 +1,4 @@
+members = [
+  ".",
+  "./objfiles_demo",
+]

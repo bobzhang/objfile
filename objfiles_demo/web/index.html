@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>bobzhang/objfile — Pure MoonBit Binary &amp; DWARF Inspector</title>
+  <meta name="description" content="Client-side ELF, Mach-O, Universal Fat, PE/COFF, and DWARF v2–v5 inspector and addr2line symbolizer powered by bobzhang/objfile compiled with MoonBit's JS backend.">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">0x</div>
+        <div>
+          <h1>bobzhang/objfile</h1>
+          <p class="subtitle">Pure MoonBit ELF · Mach-O · PE/COFF · DWARF v2–v5 Inspector</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="pill pill-accent">100% Client-Side · MoonBit JS</span>
+        <a class="btn btn-ghost" href="https://github.com/bobzhang/objfile" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-ghost" href="https://mooncakes.io/docs/bobzhang/objfile" target="_blank" rel="noopener">mooncakes.io</a>
+      </div>
+    </header>
+
+    <section class="loader-grid">
+      <label class="dropzone" id="dropzone" for="file-input" tabindex="0">
+        <input id="file-input" type="file" hidden>
+        <div class="dropzone-icon" aria-hidden="true">&#8681;</div>
+        <div class="dropzone-text">
+          <strong>Drop any binary here</strong> or <span class="link-like">choose a file</span>
+          <div class="muted">Supports Linux ELF, macOS Mach-O / Universal Fat, Windows PE/COFF (<code>.o</code>, <code>.so</code>, <code>.dylib</code>, <code>.dll</code>, <code>.exe</code>) — never leaves your browser</div>
+        </div>
+      </label>
+
+      <div class="samples-card">
+        <div class="samples-header">
+          <span class="samples-title">Built-in Samples</span>
+          <span class="muted">Real compiled binaries</span>
+        </div>
+        <div class="sample-pills" id="sample-pills"></div>
+      </div>
+    </section>
+
+    <section id="error-banner" class="error-banner hidden"></section>
+
+    <main id="workspace" class="workspace hidden">
+      <section class="summary-bar" id="summary-bar"></section>
+      <section id="fat-bar" class="fat-bar hidden"></section>
+
+      <nav class="tabs" role="tablist" aria-label="Binary sections">
+        <button class="tab active" data-tab="overview" role="tab" aria-selected="true">Overview &amp; Size Map</button>
+        <button class="tab" data-tab="sections" role="tab">Sections <span class="badge" id="badge-sections">0</span></button>
+        <button class="tab" data-tab="symbols" role="tab">Symbols <span class="badge" id="badge-symbols">0</span></button>
+        <button class="tab" data-tab="imports" role="tab">Dependencies <span class="badge" id="badge-imports">0</span></button>
+        <button class="tab" data-tab="dwarf" role="tab">DWARF &amp; addr2line <span class="badge" id="badge-dwarf">—</span></button>
+      </nav>
+
+      <section class="tab-panel active" id="panel-overview"></section>
+      <section class="tab-panel" id="panel-sections"></section>
+      <section class="tab-panel" id="panel-symbols"></section>
+      <section class="tab-panel" id="panel-imports"></section>
+      <section class="tab-panel" id="panel-dwarf"></section>
+    </main>
+
+    <footer class="footer">
+      <span>Powered by <a href="https://github.com/bobzhang/objfile" target="_blank" rel="noopener">bobzhang/objfile</a> (MoonBit port of Go 1.26.5 <code>debug/{dwarf,elf,macho,pe}</code>) compiled with <code>moon build --target js --release</code>.</span>
+    </footer>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

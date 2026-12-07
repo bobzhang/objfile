@@ -2,6 +2,12 @@
 
 Pure MoonBit port of Go 1.26.5's object-file and debug packages (`debug/dwarf`, `debug/elf`, `debug/macho`, `debug/pe`), with minimal public APIs (zero custom public traits), strict warning hygiene, and full cross-target support (`wasm-gc`, `wasm`, `js`, `native`).
 
+## Live Demo
+
+Try the interactive browser binary inspector & DWARF `addr2line` symbolizer (compiled from [`objfiles_demo/`](objfiles_demo/) via MoonBit's JS backend — 100% client-side):
+
+- **Live Showcase:** <https://bobzhang.github.io/objfile/>
+
 ## Packages
 
 | Package | Description |
