@@ -248,7 +248,10 @@ pub const STB_WEAK : Byte = b'\x02'
 const COMPRESS_ZLIB : UInt32 = 1U
 
 ///|
-const MAX_DECOMPRESS_BYTES : UInt64 = 128UL * 1024UL * 1024UL
+const COMPRESS_ZSTD : UInt32 = 2U
+
+///|
+const MAX_DECOMPRESS_BYTES : UInt64 = 256UL * 1024UL * 1024UL
 
 ///|
 const MAX_STRING_BYTES : Int64 = 16L * 1024L * 1024L
@@ -335,21 +338,41 @@ fn zlib_decompress_exact(
   if expected_len > budget_rem.val || expected_len > MAX_DECOMPRESS_BYTES {
     raise Format("compressed ELF section exceeds maximum decompression budget")
   }
-  budget_rem.val -= expected_len
+  if expected_len > input.length().to_uint64() * 1032UL + 64UL {
+    raise Format("compressed ELF section size exceeds maximum deflate ratio")
+  }
   let want = expected_len.to_int()
   let dec = @zlib.Decoder()
-  let out = FixedArray::make(want, b'\x00')
+  let init_cap = if want < 65536 { want } else { 65536 }
+  let mut out = FixedArray::make(init_cap, b'\x00')
   let extra = FixedArray::make(1, b'\x00')
   let mut in_pos = 0
   let mut out_pos = 0
   while !dec.is_finished() {
     let rem = input[in_pos:]
     if out_pos < want {
+      if out_pos == out.length() {
+        let next_cap = if out.length() > want / 2 {
+          want
+        } else {
+          out.length() * 2
+        }
+        let grown = FixedArray::make(next_cap, b'\x00')
+        FixedArray::unsafe_blit(grown, 0, out, 0, out_pos)
+        out = grown
+      }
       let res = dec.step(rem, out.mut_view(start=out_pos)) catch {
         err => raise Format("zlib: \{err.to_string()}")
       }
       in_pos += res.consumed
       out_pos += res.produced
+      let prod = res.produced.to_uint64()
+      if prod > budget_rem.val {
+        raise Format(
+          "compressed ELF section exceeds maximum decompression budget",
+        )
+      }
+      budget_rem.val -= prod
       if res.consumed == 0 && res.produced == 0 && !dec.is_finished() {
         raise Format("zlib: truncated stream")
       }
@@ -383,6 +406,9 @@ fn Section::data_with_budget(
   budget_rem : Ref[UInt64],
 ) -> Bytes raise ElfError {
   if self.sec_type == SHT_NOBITS {
+    if self.size == 0UL {
+      return b""
+    }
     raise Format("unexpected read from SHT_NOBITS section")
   }
   if !check_range(self.backing.length(), self.offset, self.file_size) {
@@ -393,6 +419,11 @@ fn Section::data_with_budget(
   if (self.flags & SHF_COMPRESSED) != 0UL {
     if (self.flags & SHF_ALLOC) != 0UL {
       raise Format("SHF_COMPRESSED applies only to non-allocable sections")
+    }
+    if self.compression_type == COMPRESS_ZSTD {
+      raise Format(
+        "zstd compressed ELF section (ELFCOMPRESS_ZSTD) is not supported",
+      )
     }
     if self.compression_type != COMPRESS_ZLIB {
       raise Format("unsupported ELF compression type \{self.compression_type}")
@@ -524,7 +555,8 @@ fn StrtabCache::get(
     if self.section[end] == b'\x00' {
       let s = @utf8.decode_lossy(self.section[s_idx:end])
       self.total_bytes += s.length().to_int64()
-      if self.total_bytes > MAX_STRING_BYTES {
+      let max_bytes = MAX_STRING_BYTES + self.section.length().to_int64() * 4L
+      if self.total_bytes > max_bytes {
         raise Format("ELF string table exceeds decoded string budget")
       }
       self.cache.set(start, s)
@@ -890,11 +922,21 @@ pub fn File::section_by_type(self : File, sec_type : UInt32) -> Section? {
 }
 
 ///|
-fn File::string_table(self : File, link : UInt32) -> Bytes raise ElfError {
+fn File::string_table_with_budget(
+  self : File,
+  link : UInt32,
+  budget_rem : Ref[UInt64],
+) -> Bytes raise ElfError {
   if link == 0U || link.to_uint64() >= self.sections.length().to_uint64() {
     raise Format("section has invalid string table link")
   }
-  self.sections[link.reinterpret_as_int()].data()
+  self.sections[link.reinterpret_as_int()].data_with_budget(budget_rem)
+}
+
+///|
+fn File::string_table(self : File, link : UInt32) -> Bytes raise ElfError {
+  let budget_rem : Ref[UInt64] = { val: MAX_DECOMPRESS_BYTES, }
+  self.string_table_with_budget(link, budget_rem)
 }
 
 ///|
@@ -903,7 +945,8 @@ fn File::get_symbols(self : File, typ : UInt32) -> Array[Symbol] raise ElfError 
     Some(s) => s
     None => raise NoSymbols
   }
-  let data = sec.data()
+  let budget_rem : Ref[UInt64] = { val: MAX_DECOMPRESS_BYTES, }
+  let data = sec.data_with_budget(budget_rem)
   if data.is_empty() {
     raise NoSymbols
   }
@@ -915,7 +958,7 @@ fn File::get_symbols(self : File, typ : UInt32) -> Array[Symbol] raise ElfError 
   if data.length() % sym_size != 0 {
     raise Format("symbol section length is not a multiple of symbol size")
   }
-  let strdata = self.string_table(sec.link)
+  let strdata = self.string_table_with_budget(sec.link, budget_rem)
   let str_cache = StrtabCache::new(strdata)
   let count = data.length() / sym_size
   if count <= 1 {

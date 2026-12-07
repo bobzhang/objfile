@@ -261,7 +261,7 @@ test "DWARF regression: P0-1 18-byte line underflow, P0-4 empty-fmt bomb, P0-5/P
     abbrev_bomb[p + 3] = b'\x00'
     abbrev_bomb[p + 4] = b'\x00'
   }
-  let n_units = 300
+  let n_units = 350
   let info_bomb = FixedArray::make(n_units * 11, b'\x00')
   for i = 0; i < n_units; i = i + 1 {
     let p = i * 11
@@ -369,4 +369,276 @@ test "DWARF regression: P0-1 18-byte line underflow, P0-4 empty-fmt bomb, P0-5/P
     err => err.to_string()
   }
   assert_true(e_dot.contains("line table string memory limit exceeded"))
+}
+
+///|
+test "DWARF regression: Opus P0-1 strp cache, P0-2 600-CU C++, P1-6 sticky error" {
+  // Opus P0-1: 400 DIEs all pointing DW_FORM_strp at offset 0 of a 64 KiB string
+  // must resolve cleanly via str_cache without quadratic re-decoding.
+  let big_str = FixedArray::make(65537, b'S')
+  big_str[65536] = b'\x00'
+  // Abbrev 1: TAG_COMPILE_UNIT (0x11), children=0, ATTR_NAME(0x03) FORM_STRP(0x0E)
+  let abbrev : Bytes = b"\x01\x11\x00\x03\x0E\x00\x00\x00"
+  let n_dies = 400
+  let body_len = 7 + n_dies * 5
+  let info = FixedArray::make(4 + body_len, b'\x00')
+  info[0] = (body_len & 0xFF).to_byte()
+  info[1] = ((body_len >> 8) & 0xFF).to_byte()
+  info[4] = b'\x04' // vers = 4
+  info[10] = b'\x08' // asize = 8
+  for i = 0; i < n_dies; i = i + 1 {
+    info[11 + i * 5] = b'\x01'
+  }
+  let d = @dwarf.Data::new(
+    abbrev~,
+    info=Bytes::from_array(info),
+    str=Bytes::from_array(big_str),
+  )
+  let r = d.reader()
+  let mut count = 0
+  while r.next() is Some(e) {
+    assert_true(e.val(@dwarf.ATTR_NAME) is Some(Str(_)))
+    count += 1
+  }
+  inspect(count, content="400")
+
+  // Single string > 1 MiB in .debug_str is rejected cleanly
+  let huge_str = FixedArray::make(1048578, b'X')
+  huge_str[1048577] = b'\x00'
+  let d_huge = @dwarf.Data::new(
+    abbrev~,
+    info=Bytes::from_array(info),
+    str=Bytes::from_array(huge_str),
+  )
+  let e_huge = try {
+    ignore(d_huge.reader().next())
+    ""
+  } catch {
+    err => err.to_string()
+  }
+  assert_true(e_huge.contains("string attribute exceeds maximum length"))
+
+  // Opus P0-2: 600 independent CUs (each with its own 100-entry × 10-attr abbrev table = 600,000 fields)
+  // must succeed because the abbrev field budget scales with abbrev.length().
+  let cu_count = 600
+  let abbrev_per_cu = 100
+  let attrs_per_abbrev = 10
+  let cu_ab_len = abbrev_per_cu * (3 + attrs_per_abbrev * 2 + 2) + 1
+  let big_ab = FixedArray::make(cu_count * cu_ab_len, b'\x00')
+  let big_info = FixedArray::make(cu_count * 11, b'\x00')
+  for cu = 0; cu < cu_count; cu = cu + 1 {
+    let ab_base = cu * cu_ab_len
+    for a = 0; a < abbrev_per_cu; a = a + 1 {
+      let p = ab_base + a * 25
+      big_ab[p] = (a + 1).to_byte()
+      big_ab[p + 1] = b'\x11'
+      big_ab[p + 2] = b'\x00'
+      for k = 0; k < attrs_per_abbrev; k = k + 1 {
+        big_ab[p + 3 + k * 2] = b'\x03'
+        big_ab[p + 4 + k * 2] = b'\x19' // FORM_FLAG_PRESENT
+      }
+    }
+    let ip = cu * 11
+    big_info[ip] = b'\x07' // unit_len = 7
+    big_info[ip + 4] = b'\x04' // vers = 4
+    big_info[ip + 6] = (ab_base & 0xFF).to_byte()
+    big_info[ip + 7] = ((ab_base >> 8) & 0xFF).to_byte()
+    big_info[ip + 8] = ((ab_base >> 16) & 0xFF).to_byte()
+    big_info[ip + 9] = ((ab_base >> 24) & 0xFF).to_byte()
+    big_info[ip + 10] = b'\x08' // asize = 8
+  }
+  let d_cpp = @dwarf.Data::new(
+    abbrev=Bytes::from_array(big_ab),
+    info=Bytes::from_array(big_info),
+  )
+  inspect(d_cpp.unit_count(), content="600")
+
+  // Opus P1-6: Reader errors must be sticky until seek()
+  let bad_info : Bytes = b"\x08\x00\x00\x00\x04\x00\x00\x00\x00\x00\x08\x63"
+  let d_bad = @dwarf.Data::new(abbrev~, info=bad_info)
+  let rb = d_bad.reader()
+  let e1 = try {
+    ignore(rb.next())
+    ""
+  } catch {
+    err => err.to_string()
+  }
+  let e2 = try {
+    ignore(rb.next())
+    ""
+  } catch {
+    err => err.to_string()
+  }
+  assert_true(e1.contains("unknown abbreviation table index"))
+  @test.assert_eq(e1, e2)
+
+  // Sticky error in seek_pc on corrupt unit: Decode error persists on next()
+  let r_sp = d_bad.reader()
+  let sp_e1 = try {
+    ignore(r_sp.seek_pc(0x100UL))
+    ""
+  } catch {
+    err => err.to_string()
+  }
+  let sp_e2 = try {
+    ignore(r_sp.next())
+    ""
+  } catch {
+    err => err.to_string()
+  }
+  assert_true(sp_e1.contains("unknown abbreviation table index"))
+  @test.assert_eq(sp_e1, sp_e2)
+
+  // Shared ranges_cache + bounding box: 2000 CUs pointing DW_AT_ranges = 0 at a 1024-entry .debug_ranges
+  // must NOT duplicate arrays or blow memory on seek_pc!
+  // Abbrev 1: TAG_COMPILE_UNIT (0x11), children=0, ATTR_RANGES (0x55) FORM_SEC_OFFSET (0x17)
+  let ab_rng : Bytes = b"\x01\x11\x00\x55\x17\x00\x00\x00"
+  let n_rng_cus = 2000
+  // Each DWARF4 CU: 4B unit_len (12) + 2B vers (4) + 4B abbrev_off (0) + 1B asize (8) + 1B abbrev_id (1) + 4B ranges_off (0) = 16B
+  let rng_info = FixedArray::make(n_rng_cus * 16, b'\x00')
+  for i = 0; i < n_rng_cus; i = i + 1 {
+    let p = i * 16
+    rng_info[p] = b'\x0C'
+    rng_info[p + 4] = b'\x04'
+    rng_info[p + 10] = b'\x08'
+    rng_info[p + 11] = b'\x01'
+  }
+  // 1024 range pairs [0x1000+2i, 0x1001+2i) + (0, 0) terminator (16B each)
+  let rng_sec = FixedArray::make(1025 * 16, b'\x00')
+  for i = 0; i < 1024; i = i + 1 {
+    let lo = 0x1000 + i * 2
+    let hi = lo + 1
+    let p = i * 16
+    rng_sec[p] = (lo & 0xFF).to_byte()
+    rng_sec[p + 1] = ((lo >> 8) & 0xFF).to_byte()
+    rng_sec[p + 8] = (hi & 0xFF).to_byte()
+    rng_sec[p + 9] = ((hi >> 8) & 0xFF).to_byte()
+  }
+  let d_rng = @dwarf.Data::new(
+    abbrev=ab_rng,
+    info=Bytes::from_array(rng_info),
+    ranges=Bytes::from_array(rng_sec),
+  )
+  let e_miss = try {
+    ignore(d_rng.reader().seek_pc(0x9999UL))
+    ""
+  } catch {
+    err => err.to_string()
+  }
+  inspect(e_miss, content="dwarf: unknown PC")
+
+  // O(1) skip_children on LAST CU: trailing corrupt child bytes inside last CU are never decoded
+  // Abbrev 1: TAG_COMPILE_UNIT (0x11), children=1, no attrs
+  let ab_skip : Bytes = b"\x01\x11\x01\x00\x00\x00"
+  // CU with unit_len=9 (7B header + 1B abbrev_id=1 + 1B invalid abbrev_id=99)
+  let info_skip : Bytes = b"\x09\x00\x00\x00\x04\x00\x00\x00\x00\x00\x08\x01\x63"
+  let d_skip = @dwarf.Data::new(abbrev=ab_skip, info=info_skip)
+  let r_skip = d_skip.reader()
+  let cu_skip = match r_skip.next() {
+    Some(e) => e
+    None => abort("missing cu")
+  }
+  @test.assert_eq(cu_skip.tag, @dwarf.TAG_COMPILE_UNIT)
+  r_skip.skip_children()
+  // Jumped straight to EOF without decoding byte 0x63
+  @test.assert_eq(r_skip.next(), None)
+
+  // Base-address selection records (low == max_addr) must be charged against decoded_range_entries!
+  // 200 CUs at staggered offsets into a 16 KiB .debug_ranges full of base-address records (8B each on 32-bit -> 2048 records)
+  // -> 200 * ~1948 = ~389k > MIN_TOTAL_RANGE_ENTRIES (131k + 4k) -> rejected cleanly!
+  let n_base_recs = 2000
+  let base_rng = FixedArray::make((n_base_recs + 1) * 8, b'\x00')
+  for i = 0; i < n_base_recs; i = i + 1 {
+    let p = i * 8
+    base_rng[p] = b'\xFF'
+    base_rng[p + 1] = b'\xFF'
+    base_rng[p + 2] = b'\xFF'
+    base_rng[p + 3] = b'\xFF'
+  }
+  let n_base_cus = 150
+  let base_info = FixedArray::make(n_base_cus * 16, b'\x00')
+  for i = 0; i < n_base_cus; i = i + 1 {
+    let p = i * 16
+    base_info[p] = b'\x0C'
+    base_info[p + 4] = b'\x04'
+    base_info[p + 10] = b'\x04' // asize = 4
+    base_info[p + 11] = b'\x01'
+    let roff = i * 8
+    base_info[p + 12] = (roff & 0xFF).to_byte()
+    base_info[p + 13] = ((roff >> 8) & 0xFF).to_byte()
+  }
+  let d_base = @dwarf.Data::new(
+    abbrev=ab_rng,
+    info=Bytes::from_array(base_info),
+    ranges=Bytes::from_array(base_rng),
+  )
+  let e_base = try {
+    ignore(d_base.reader().seek_pc(0x100UL))
+    ""
+  } catch {
+    err => err.to_string()
+  }
+  assert_true(e_base.contains("range list entries exceed maximum budget"))
+
+  // Binary search on wide [0x1000, 0xFFFF_FFFF_FFFF_FFFE) cached range list with gap at 0x5000
+  let wide_rng = FixedArray::make(3 * 16, b'\x00')
+  // Pair 0: [0x1000, 0x2000)
+  wide_rng[1] = b'\x10'
+  wide_rng[9] = b'\x20'
+  // Pair 1: [0x8000, 0x9000)
+  wide_rng[16 + 1] = b'\x80'
+  wide_rng[16 + 9] = b'\x90'
+  let wide_info : Bytes = b"\x0C\x00\x00\x00\x04\x00\x00\x00\x00\x00\x08\x01\x00\x00\x00\x00"
+  let d_wide = @dwarf.Data::new(
+    abbrev=ab_rng,
+    info=wide_info,
+    ranges=Bytes::from_array(wide_rng),
+  )
+  @test.assert_eq(
+    d_wide.reader().seek_pc(0x1500UL).tag,
+    @dwarf.TAG_COMPILE_UNIT,
+  )
+  @test.assert_eq(
+    d_wide.reader().seek_pc(0x8500UL).tag,
+    @dwarf.TAG_COMPILE_UNIT,
+  )
+  let e_gap = try {
+    ignore(d_wide.reader().seek_pc(0x5000UL))
+    ""
+  } catch {
+    err => err.to_string()
+  }
+  inspect(e_gap, content="dwarf: unknown PC")
+
+  // Data::contains_pc is zero-copy O(log K) across repeated cache hits, while Data::ranges
+  // enforces the materialized-entry budget (MAX_TOTAL_RANGE_ENTRIES) across repeated cache hits.
+  let cu_rng = match d_rng.reader().next() {
+    Some(e) => e
+    None => abort("missing cu")
+  }
+  for _i = 0; _i < 1000; _i = _i + 1 {
+    @test.assert_eq(d_rng.contains_pc(cu_rng, 0x1000UL), true)
+    @test.assert_eq(d_rng.contains_pc(cu_rng, 0x9999UL), false)
+  }
+  let mut mat_err = ""
+  for _i = 0; _i < 600; _i = _i + 1 {
+    ignore(d_rng.ranges(cu_rng)) catch {
+      err => {
+        mat_err = err.to_string()
+        break
+      }
+    }
+  }
+  assert_true(
+    mat_err.contains("materialized range entries exceed maximum budget"),
+  )
+
+  // Sticky error on skip_children() called directly after a failed next()
+  let e_skip_sticky = try {
+    rb.skip_children()
+    ""
+  } catch {
+    err => err.to_string()
+  }
+  @test.assert_eq(e_skip_sticky, e1)
 }

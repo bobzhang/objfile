@@ -280,4 +280,83 @@ test "ELF adversarial: bad magic, truncated header, invalid shnum" {
   let syms_nf = f_nf.symbols()
   inspect(syms_nf.length(), content="7")
   inspect(syms_nf[0].name, content="")
+
+  // Opus P0-3: tiny SHF_COMPRESSED section claiming 128 MiB must fail deflate ratio check without allocating
+  let gz_base = fixture_elf64_x86_64_gz()
+  let gz_parsed = @elf.parse(gz_base)
+  let di_sec = match gz_parsed.section(".debug_info") {
+    Some(s) => s
+    None => abort("missing .debug_info")
+  }
+  let ratio_bomb = FixedArray::make(gz_base.length(), b'\x00')
+  for i = 0; i < gz_base.length(); i = i + 1 {
+    ratio_bomb[i] = gz_base[i]
+  }
+  // ELF64 Chdr at di_sec.offset: ch_type(4B), ch_reserved(4B), ch_size(8B) -> set ch_size = 0x08000000 (128 MiB)
+  let ch_off = di_sec.offset.to_int()
+  ratio_bomb[ch_off + 8] = b'\x00'
+  ratio_bomb[ch_off + 9] = b'\x00'
+  ratio_bomb[ch_off + 10] = b'\x00'
+  ratio_bomb[ch_off + 11] = b'\x08'
+  let f_ratio = @elf.parse(Bytes::from_array(ratio_bomb))
+  let e_ratio = try {
+    ignore(f_ratio.section(".debug_info").unwrap().data())
+    ""
+  } catch {
+    err => err.to_string()
+  }
+  inspect(
+    e_ratio,
+    content="elf: compressed ELF section size exceeds maximum deflate ratio",
+  )
+
+  // Opus P1-3: ELFCOMPRESS_ZSTD (ch_type = 2) yields a clear unsupported error
+  let zstd_raw = FixedArray::make(gz_base.length(), b'\x00')
+  for i = 0; i < gz_base.length(); i = i + 1 {
+    zstd_raw[i] = gz_base[i]
+  }
+  zstd_raw[ch_off] = b'\x02'
+  let f_zstd = @elf.parse(Bytes::from_array(zstd_raw))
+  let e_zstd = try {
+    ignore(f_zstd.section(".debug_info").unwrap().data())
+    ""
+  } catch {
+    err => err.to_string()
+  }
+  inspect(
+    e_zstd,
+    content="elf: zstd compressed ELF section (ELFCOMPRESS_ZSTD) is not supported",
+  )
+
+  // Opus P1-9: zero-size SHT_NOBITS section data() returns empty Bytes (Go parity)
+  let nobits_raw = FixedArray::make(d4_base.length(), b'\x00')
+  for i = 0; i < d4_base.length(); i = i + 1 {
+    nobits_raw[i] = d4_base[i]
+  }
+  // ELF64 e_shoff at byte 40 (little-endian), shdr size = 64; mutate section 1 (.text) to SHT_NOBITS + size 0
+  let mut shoff = 0
+  for k = 0; k < 4; k = k + 1 {
+    shoff = shoff | (nobits_raw[40 + k].to_int() << (k * 8))
+  }
+  let mut text_idx = -1
+  for i = 0; i < d4_parsed.sections.length(); i = i + 1 {
+    if d4_parsed.sections[i].name == ".text" {
+      text_idx = i
+      break
+    }
+  }
+  assert_true(text_idx > 0)
+  let s1_off = shoff + text_idx * 64
+  nobits_raw[s1_off + 4] = b'\x08' // sh_type = SHT_NOBITS
+  nobits_raw[s1_off + 5] = b'\x00'
+  nobits_raw[s1_off + 6] = b'\x00'
+  nobits_raw[s1_off + 7] = b'\x00'
+  for k = 0; k < 8; k = k + 1 {
+    nobits_raw[s1_off + 32 + k] = b'\x00' // sh_size = 0
+  }
+  let f_nb = @elf.parse(Bytes::from_array(nobits_raw))
+  let nb_sec = f_nb.sections[text_idx]
+  @test.assert_eq(nb_sec.sec_type, @elf.SHT_NOBITS)
+  @test.assert_eq(nb_sec.size, 0UL)
+  @test.assert_eq(nb_sec.data(), b"")
 }

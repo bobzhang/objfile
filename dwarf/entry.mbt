@@ -13,13 +13,25 @@
 // limitations under the License.
 
 ///|
-const MAX_ABBREV_FIELDS_TOTAL : Int32 = 524_288
+const MIN_ABBREV_FIELDS_TOTAL : Int64 = 524_288L
 
 ///|
-const MAX_FIELDS_PER_ENTRY : Int32 = 4096
+const MAX_FIELDS_PER_ENTRY : Int32 = 512
+
+///|
+const MAX_SINGLE_STRING_BYTES : Int64 = 1L * 1024L * 1024L
 
 ///|
 const MAX_ENTRY_STRING_BYTES : Int64 = 4L * 1024L * 1024L
+
+///|
+const MIN_TOTAL_STRING_BYTES : Int64 = 64L * 1024L * 1024L
+
+///|
+const MIN_TOTAL_RANGE_ENTRIES : Int64 = 131_072L
+
+///|
+const MAX_TOTAL_RANGE_ENTRIES : Int64 = 524_288L
 
 ///|
 /// Attribute value class as defined by DWARF 4/5.
@@ -122,12 +134,20 @@ priv struct Unit5 {
 }
 
 ///|
+priv struct CachedRangeList {
+  sorted : Array[(UInt64, UInt64)]
+  pairs : Array[(UInt64, UInt64)]
+}
+
+///|
 priv struct CompileUnit {
   base : UInt64
   off : UInt64
   data : BytesView
   atable : @hashmap.HashMap[UInt32, Abbrev]
   mut unit5 : Unit5?
+  mut cached_cu : Entry?
+  mut cached_cu_next_off : UInt64
   asize : Int32
   vers : Int32
   is64 : Bool
@@ -175,7 +195,12 @@ struct Data {
   mut str_offsets : Bytes
   mut rng_lists : Bytes
   abbrev_cache : @hashmap.HashMap[UInt64, @hashmap.HashMap[UInt32, Abbrev]]
-  mut abbrev_fields_total : Int32
+  mut abbrev_fields_total : Int64
+  str_cache : @hashmap.HashMap[UInt64, String]
+  mut decoded_str_bytes : Int64
+  ranges_cache : @hashmap.HashMap[String, CachedRangeList]
+  mut decoded_range_entries : Int64
+  mut returned_range_entries : Int64
   big_endian : Bool
   units : Array[CompileUnit]
 }
@@ -314,6 +339,8 @@ fn Data::parse_abbrev(
     Some(m) => return m
     None => ()
   }
+  let max_abbrev_fields = MIN_ABBREV_FIELDS_TOTAL +
+    self.abbrev.length().to_int64() * 4L
   let data : BytesView = self.abbrev[off.to_int():]
   let b = Buf::new(self.big_endian, unknown_format, "abbrev", off, data)
   let m : @hashmap.HashMap[UInt32, Abbrev] = HashMap([])
@@ -325,8 +352,8 @@ fn Data::parse_abbrev(
     if id_u64 > 0xFFFF_FFFFUL {
       raise b.err("abbreviation id overflow")
     }
-    self.abbrev_fields_total += 1
-    if self.abbrev_fields_total > MAX_ABBREV_FIELDS_TOTAL {
+    self.abbrev_fields_total += 1L
+    if self.abbrev_fields_total > max_abbrev_fields {
       raise b.err("abbreviation table exceeds maximum entry budget")
     }
     let id = id_u64.to_uint()
@@ -349,8 +376,8 @@ fn Data::parse_abbrev(
       if fields.length() >= MAX_FIELDS_PER_ENTRY {
         raise b.err("too many attributes in abbreviation entry")
       }
-      self.abbrev_fields_total += 1
-      if self.abbrev_fields_total > MAX_ABBREV_FIELDS_TOTAL {
+      self.abbrev_fields_total += 1L
+      if self.abbrev_fields_total > max_abbrev_fields {
         raise b.err("abbreviation table exceeds maximum field budget")
       }
       let attr = attr_u64.to_uint()
@@ -419,7 +446,18 @@ fn Data::parse_units(self : Data) -> Array[CompileUnit] raise DwarfError {
     let atable = self.parse_abbrev(abbrev_off, vers)
     let off = ub.off
     let data = ub.bytes_view(ub.remaining())
-    units.push({ base, off, data, atable, unit5: None, asize, vers, is64, })
+    units.push({
+      base,
+      off,
+      data,
+      atable,
+      unit5: None,
+      cached_cu: None,
+      cached_cu_next_off: 0UL,
+      asize,
+      vers,
+      is64,
+    })
   }
   units
 }
@@ -469,7 +507,12 @@ pub fn Data::new(
     str_offsets: b"",
     rng_lists: b"",
     abbrev_cache: HashMap([]),
-    abbrev_fields_total: 0,
+    abbrev_fields_total: 0L,
+    str_cache: HashMap([]),
+    decoded_str_bytes: 0L,
+    ranges_cache: HashMap([]),
+    decoded_range_entries: 0L,
+    returned_range_entries: 0L,
     big_endian,
     units: [],
   }
@@ -495,9 +538,19 @@ pub fn Data::add_section(
     ".debug_rnglists" => self.rng_lists = contents.to_owned()
     _ => return
   }
-  // Invalidate cached DWARF 5 base offsets in case sections were attached after init.
+  // Invalidate cached DWARF 5 base offsets, CU ranges, and string cache in case sections were attached after init.
+  if name == ".debug_line_str" {
+    self.str_cache.clear()
+  }
+  if name == ".debug_rnglists" || name == ".debug_addr" {
+    self.ranges_cache.clear()
+    self.decoded_range_entries = 0L
+    self.returned_range_entries = 0L
+  }
   for u in self.units {
     u.unit5 = None
+    u.cached_cu = None
+    u.cached_cu_next_off = 0UL
   }
 }
 
@@ -552,6 +605,75 @@ fn Data::debug_addr(
 }
 
 ///|
+fn Data::read_str_cached(
+  self : Data,
+  is_line_str : Bool,
+  format : UnitFormat,
+  str_off : UInt64,
+) -> String raise DwarfError {
+  let (sec, sec_name) = if is_line_str {
+    if self.line_str.is_empty() {
+      raise Decode(
+        "line_str", 0UL, "DW_FORM_line_strp with no .debug_line_str section",
+      )
+    }
+    (self.line_str, "line_str")
+  } else {
+    (self.str, "str")
+  }
+  if str_off >= sec.length().to_uint64() {
+    raise Decode(sec_name, str_off, "buffer overrun")
+  }
+  let cache_key = (if is_line_str { 1UL << 56 } else { 0UL }) | str_off
+  match self.str_cache.get(cache_key) {
+    Some(s) => return s
+    None => ()
+  }
+  let start = str_off.to_int()
+  let max_scan = MAX_SINGLE_STRING_BYTES.to_int()
+  let limit = if sec.length() - start > max_scan {
+    start + max_scan
+  } else {
+    sec.length()
+  }
+  let mut end = start
+  while end < limit && sec[end] != b'\x00' {
+    end += 1
+  }
+  if end == sec.length() {
+    raise Decode(sec_name, str_off, "unterminated string")
+  }
+  if sec[end] != b'\x00' {
+    raise Decode(sec_name, str_off, "string attribute exceeds maximum length")
+  }
+  let b2 = Buf::new(
+    self.big_endian,
+    format,
+    sec_name,
+    str_off,
+    sec[start:end + 1],
+  )
+  let s = b2.string()
+  let max_total = {
+    let scaled = (
+        self.str.length().to_int64() + self.line_str.length().to_int64()
+      ) *
+      8L
+    if scaled > MIN_TOTAL_STRING_BYTES {
+      scaled
+    } else {
+      MIN_TOTAL_STRING_BYTES
+    }
+  }
+  self.decoded_str_bytes += s.length().to_int64()
+  if self.decoded_str_bytes > max_total {
+    raise Decode(sec_name, str_off, "decoded strings exceed maximum budget")
+  }
+  self.str_cache.set(cache_key, s)
+  s
+}
+
+///|
 fn Data::resolve_strx(
   self : Data,
   format : UnitFormat,
@@ -581,9 +703,7 @@ fn Data::resolve_strx(
   )
   b1.skip_u64(off)
   let str_off = if format.is64 { b1.uint64() } else { b1.uint32().to_uint64() }
-  let b2 = Buf::new(self.big_endian, format, "str", 0UL, self.str)
-  b2.skip_u64(str_off)
-  b2.string()
+  self.read_str_cached(false, format, str_off)
 }
 
 ///|
@@ -729,16 +849,7 @@ fn Data::read_entry(
         } else {
           b.uint32().to_uint64()
         }
-        let b1 = if form == FORM_STRP {
-          Buf::new(self.big_endian, b.format, "str", 0UL, self.str)
-        } else {
-          if self.line_str.is_empty() {
-            raise b.err("DW_FORM_line_strp with no .debug_line_str section")
-          }
-          Buf::new(self.big_endian, b.format, "line_str", 0UL, self.line_str)
-        }
-        b1.skip_u64(str_off)
-        Str(b1.string())
+        Str(self.read_str_cached(form == FORM_LINE_STRP, b.format, str_off))
       }
       FORM_STRX | FORM_STRX1 | FORM_STRX2 | FORM_STRX3 | FORM_STRX4 => {
         let idx = match form {
@@ -905,6 +1016,7 @@ struct Reader {
   mut last_unit : Bool
   mut last_children : Bool
   mut last_sibling : UInt64
+  mut err : DwarfError?
 }
 
 ///|
@@ -918,6 +1030,7 @@ pub fn Data::reader(self : Data) -> Reader {
     last_unit: false,
     last_children: false,
     last_sibling: 0UL,
+    err: None,
   }
   if !self.units.is_empty() {
     let u = self.units[0]
@@ -946,6 +1059,7 @@ pub fn Reader::is_big_endian(self : Reader) -> Bool {
 /// Reposition the `Reader` at byte offset `off` within `.debug_info`.
 /// Offset `0` seeks to the first entry of the first unit.
 pub fn Reader::seek(self : Reader, off : UInt64) -> Unit raise DwarfError {
+  self.err = None
   self.last_children = false
   self.last_unit = false
   self.last_sibling = 0UL
@@ -954,27 +1068,52 @@ pub fn Reader::seek(self : Reader, off : UInt64) -> Unit raise DwarfError {
       return
     }
     let u = self.d.units[0]
-    self.d.collect_dwarf5_base_offsets(u)
+    self.d.collect_dwarf5_base_offsets(u) catch {
+      Decode(_, _, _) | UnknownPC as e => {
+        self.err = Some(e)
+        raise e
+      }
+    }
     self.unit = 0
     self.b = Buf::new(self.d.big_endian, u.format(), "info", u.off, u.data)
     return
   }
   let i = self.d.offset_to_unit(off)
   if i < 0 {
-    raise Decode("info", off, "offset out of range")
+    let e = Decode("info", off, "offset out of range")
+    self.err = Some(e)
+    raise e
   }
   let u = self.d.units[i]
-  self.d.collect_dwarf5_base_offsets(u)
+  self.d.collect_dwarf5_base_offsets(u) catch {
+    Decode(_, _, _) | UnknownPC as e => {
+      self.err = Some(e)
+      raise e
+    }
+  }
   self.unit = i
   let rel = (off - u.off).to_int()
   self.b = Buf::new(self.d.big_endian, u.format(), "info", off, u.data[rel:])
 }
 
 ///|
+fn is_unit_tag(tag : UInt32) -> Bool {
+  tag == TAG_COMPILE_UNIT ||
+  tag == TAG_PARTIAL_UNIT ||
+  tag == TAG_SKELETON_UNIT ||
+  tag == TAG_TYPE_UNIT
+}
+
+///|
 fn Reader::next_unit(self : Reader) -> Unit raise DwarfError {
   let next_idx = self.unit + 1
   let u = self.d.units[next_idx]
-  self.d.collect_dwarf5_base_offsets(u)
+  self.d.collect_dwarf5_base_offsets(u) catch {
+    Decode(_, _, _) | UnknownPC as e => {
+      self.err = Some(e)
+      raise e
+    }
+  }
   self.unit = next_idx
   self.b = Buf::new(self.d.big_endian, u.format(), "info", u.off, u.data)
 }
@@ -983,36 +1122,51 @@ fn Reader::next_unit(self : Reader) -> Unit raise DwarfError {
 /// Read the next `Entry` in pre-order traversal, or `None` at end of `.debug_info`.
 /// Entries with `tag == 0` terminate the child list of the preceding parent entry.
 pub fn Reader::next(self : Reader) -> Entry? raise DwarfError {
-  while self.b.remaining() == 0 && self.unit + 1 < self.d.units.length() {
-    self.next_unit()
+  match self.err {
+    Some(e) => raise e
+    None => ()
   }
-  if self.b.remaining() == 0 {
-    self.last_children = false
+  try {
+    while self.b.remaining() == 0 && self.unit + 1 < self.d.units.length() {
+      self.next_unit()
+    }
+    if self.b.remaining() == 0 {
+      self.last_children = false
+      self.last_unit = false
+      self.last_sibling = 0UL
+      return None
+    }
+    let u = self.d.units[self.unit]
+    self.d.collect_dwarf5_base_offsets(u)
+    let e = self.d.read_entry(self.b, u)
     self.last_unit = false
+    self.last_children = e.children
     self.last_sibling = 0UL
-    return None
-  }
-  let u = self.d.units[self.unit]
-  self.d.collect_dwarf5_base_offsets(u)
-  let e = self.d.read_entry(self.b, u)
-  self.last_unit = false
-  self.last_children = e.children
-  self.last_sibling = 0UL
-  if e.children {
-    match e.val(ATTR_SIBLING) {
-      Some(Offset(sib)) => self.last_sibling = sib
-      _ => ()
+    if e.children {
+      match e.val(ATTR_SIBLING) {
+        Some(Offset(sib)) => self.last_sibling = sib
+        _ => ()
+      }
+    }
+    if is_unit_tag(e.tag) {
+      self.last_unit = true
+    }
+    Some(e)
+  } catch {
+    Decode(_, _, _) | UnknownPC as e => {
+      self.err = Some(e)
+      raise e
     }
   }
-  if e.tag == TAG_COMPILE_UNIT || e.tag == TAG_PARTIAL_UNIT {
-    self.last_unit = true
-  }
-  Some(e)
 }
 
 ///|
 /// Skip all children of the most recently returned `Entry`.
 pub fn Reader::skip_children(self : Reader) -> Unit raise DwarfError {
+  match self.err {
+    Some(e) => raise e
+    None => ()
+  }
   if !self.last_children {
     return
   }
@@ -1025,8 +1179,13 @@ pub fn Reader::skip_children(self : Reader) -> Unit raise DwarfError {
     self.seek(sib)
     return
   }
-  if was_unit && self.unit + 1 < self.d.units.length() {
-    self.next_unit()
+  if was_unit {
+    if self.unit + 1 < self.d.units.length() {
+      self.next_unit()
+    } else {
+      let end_off = self.b.off + self.b.remaining().to_uint64()
+      self.b = Buf::new(self.d.big_endian, unknown_format, "info", end_off, b"")
+    }
     return
   }
   let mut depth = 1
@@ -1041,35 +1200,58 @@ pub fn Reader::skip_children(self : Reader) -> Unit raise DwarfError {
 ///|
 /// Locate the compilation unit covering `pc` and position the reader at its children.
 pub fn Reader::seek_pc(self : Reader, pc : UInt64) -> Entry raise DwarfError {
+  self.err = None
   let n_units = self.d.units.length()
   let mut u_idx = self.unit
-  for _i = 0; _i < n_units; _i = _i + 1 {
-    if u_idx >= n_units {
-      u_idx = 0
-    }
-    self.last_children = false
-    self.last_unit = false
-    self.last_sibling = 0UL
-    self.unit = u_idx
-    let u = self.d.units[u_idx]
-    self.b = Buf::new(self.d.big_endian, u.format(), "info", u.off, u.data)
-    self.d.collect_dwarf5_base_offsets(u)
-    if self.b.remaining() > 0 {
-      let e = self.d.read_entry(self.b, u)
-      if e.tag != 0U {
-        self.last_children = e.children
-        self.last_unit = e.tag == TAG_COMPILE_UNIT || e.tag == TAG_PARTIAL_UNIT
-        let ranges = self.d.ranges(e)
-        for pair in ranges {
-          if pair.0 <= pc && pc < pair.1 {
-            return e
+  try {
+    for _i = 0; _i < n_units; _i = _i + 1 {
+      if u_idx >= n_units {
+        u_idx = 0
+      }
+      self.last_children = false
+      self.last_unit = false
+      self.last_sibling = 0UL
+      self.unit = u_idx
+      let u = self.d.units[u_idx]
+      self.b = Buf::new(self.d.big_endian, u.format(), "info", u.off, u.data)
+      self.d.collect_dwarf5_base_offsets(u)
+      if self.b.remaining() > 0 {
+        let (e, next_off) = match u.cached_cu {
+          Some(cached) => (cached, u.cached_cu_next_off)
+          None => {
+            let read_e = self.d.read_entry(self.b, u)
+            let after = self.b.off
+            if read_e.tag != 0U {
+              u.cached_cu = Some(read_e)
+              u.cached_cu_next_off = after
+            }
+            (read_e, after)
           }
         }
+        if e.tag != 0U && self.d.entry_contains_pc(u, e, pc) {
+          let rel = (next_off - u.off).to_int()
+          self.b = Buf::new(
+            self.d.big_endian,
+            u.format(),
+            "info",
+            next_off,
+            u.data[rel:],
+          )
+          self.last_children = e.children
+          self.last_unit = is_unit_tag(e.tag)
+          return e
+        }
       }
+      u_idx += 1
     }
-    u_idx += 1
+    raise UnknownPC
+  } catch {
+    Decode(_, _, _) as e => {
+      self.err = Some(e)
+      raise e
+    }
+    UnknownPC => raise UnknownPC
   }
-  raise UnknownPC
 }
 
 ///|
@@ -1086,8 +1268,16 @@ fn Data::base_address_for_entry(
     }
     let u = self.units[i]
     self.collect_dwarf5_base_offsets(u)
-    let b = Buf::new(self.big_endian, u.format(), "info", u.off, u.data)
-    self.read_entry(b, u)
+    match u.cached_cu {
+      Some(cached) => cached
+      None => {
+        let b = Buf::new(self.big_endian, u.format(), "info", u.off, u.data)
+        let read_e = self.read_entry(b, u)
+        u.cached_cu = Some(read_e)
+        u.cached_cu_next_off = b.off
+        read_e
+      }
+    }
   }
   match cu.val(ATTR_ENTRY_PC) {
     Some(Addr(a)) => (cu, a)
@@ -1100,15 +1290,97 @@ fn Data::base_address_for_entry(
 }
 
 ///|
-fn Data::dwarf2_ranges(
+fn Data::charge_range_entry(
+  self : Data,
+  sec_name : String,
+  off : UInt64,
+) -> Unit raise DwarfError {
+  self.decoded_range_entries += 1L
+  let scaled = MIN_TOTAL_RANGE_ENTRIES +
+    self.ranges.length().to_int64() / 4L +
+    self.rng_lists.length().to_int64() / 2L
+  let max_entries = if scaled > MAX_TOTAL_RANGE_ENTRIES {
+    MAX_TOTAL_RANGE_ENTRIES
+  } else {
+    scaled
+  }
+  if self.decoded_range_entries > max_entries {
+    raise Decode(sec_name, off, "range list entries exceed maximum budget")
+  }
+}
+
+///|
+fn make_cached_range_list(pairs : Array[(UInt64, UInt64)]) -> CachedRangeList {
+  let valid : Array[(UInt64, UInt64)] = []
+  for pair in pairs {
+    if pair.0 < pair.1 {
+      valid.push(pair)
+    }
+  }
+  valid.sort_by(fn(a, b) {
+    if a.0 < b.0 {
+      -1
+    } else if a.0 > b.0 {
+      1
+    } else if a.1 < b.1 {
+      -1
+    } else if a.1 > b.1 {
+      1
+    } else {
+      0
+    }
+  })
+  let sorted : Array[(UInt64, UInt64)] = []
+  for pair in valid {
+    if sorted.is_empty() {
+      sorted.push(pair)
+    } else {
+      let last_idx = sorted.length() - 1
+      let last = sorted[last_idx]
+      if pair.0 <= last.1 {
+        if pair.1 > last.1 {
+          sorted[last_idx] = (last.0, pair.1)
+        }
+      } else {
+        sorted.push(pair)
+      }
+    }
+  }
+  { sorted, pairs, }
+}
+
+///|
+fn CachedRangeList::contains(self : CachedRangeList, pc : UInt64) -> Bool {
+  let mut lo = 0
+  let mut hi = self.sorted.length()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    let pair = self.sorted[mid]
+    if pc < pair.0 {
+      hi = mid
+    } else if pc >= pair.1 {
+      lo = mid + 1
+    } else {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn Data::dwarf2_ranges_cached(
   self : Data,
   u : CompileUnit,
   init_base : UInt64,
   ranges_off : Int64,
-  ret : Array[(UInt64, UInt64)],
-) -> Array[(UInt64, UInt64)] raise DwarfError {
+) -> CachedRangeList raise DwarfError {
   if ranges_off < 0L || ranges_off > self.ranges.length().to_int64() {
     raise Decode("ranges", 0UL, "invalid range offset")
+  }
+  let key = "2:\{u.asize}:\{ranges_off}:\{init_base}"
+  match self.ranges_cache.get(key) {
+    Some(cached) => return cached
+    None => ()
   }
   let b = Buf::new(
     self.big_endian,
@@ -1124,6 +1396,7 @@ fn Data::dwarf2_ranges(
     8 => 0xFFFF_FFFF_FFFF_FFFFUL
     _ => raise b.err("unknown address size")
   }
+  let pairs : Array[(UInt64, UInt64)] = []
   let mut base = init_base
   while b.remaining() > 0 {
     let low = b.addr()
@@ -1131,24 +1404,26 @@ fn Data::dwarf2_ranges(
     if low == 0UL && high == 0UL {
       break
     }
+    self.charge_range_entry("ranges", b.off)
     if low == max_addr {
       base = high
     } else {
-      ret.push((base + low, base + high))
+      pairs.push((base + low, base + high))
     }
   }
-  ret
+  let cached = make_cached_range_list(pairs)
+  self.ranges_cache.set(key, cached)
+  cached
 }
 
 ///|
-fn Data::dwarf5_ranges(
+fn Data::dwarf5_ranges_cached(
   self : Data,
   u : CompileUnit,
   cu : Entry,
   init_base : UInt64,
   ranges_off : Int64,
-  ret : Array[(UInt64, UInt64)],
-) -> Array[(UInt64, UInt64)] raise DwarfError {
+) -> CachedRangeList raise DwarfError {
   if ranges_off < 0L || ranges_off > self.rng_lists.length().to_int64() {
     raise Decode("rnglists", 0UL, "invalid rnglist offset")
   }
@@ -1156,14 +1431,22 @@ fn Data::dwarf5_ranges(
     Some(Int(v)) => v.reinterpret_as_uint64()
     _ => 0UL
   }
+  let key = "5:\{u.asize}:\{addr_base}:\{ranges_off}:\{init_base}"
+  match self.ranges_cache.get(key) {
+    Some(cached) => return cached
+    None => ()
+  }
   let b = Buf::new(self.big_endian, u.format(), "rnglists", 0UL, self.rng_lists)
   b.skip_u64(ranges_off.reinterpret_as_uint64())
+  let pairs : Array[(UInt64, UInt64)] = []
   let mut base = init_base
   while true {
     let opcode = b.uint8()
     if opcode == RLE_END_OF_LIST {
-      return ret
-    } else if opcode == RLE_BASE_ADDRESSX {
+      break
+    }
+    self.charge_range_entry("rnglists", b.off)
+    if opcode == RLE_BASE_ADDRESSX {
       let base_idx = b.uleb128()
       base = self.debug_addr(u.format(), addr_base, base_idx)
     } else if opcode == RLE_STARTX_ENDX {
@@ -1171,31 +1454,127 @@ fn Data::dwarf5_ranges(
       let end_idx = b.uleb128()
       let start = self.debug_addr(u.format(), addr_base, start_idx)
       let end = self.debug_addr(u.format(), addr_base, end_idx)
-      ret.push((start, end))
+      pairs.push((start, end))
     } else if opcode == RLE_STARTX_LENGTH {
       let start_idx = b.uleb128()
       let len = b.uleb128()
       let start = self.debug_addr(u.format(), addr_base, start_idx)
-      ret.push((start, start + len))
+      pairs.push((start, start + len))
     } else if opcode == RLE_OFFSET_PAIR {
       let off1 = b.uleb128()
       let off2 = b.uleb128()
-      ret.push((base + off1, base + off2))
+      pairs.push((base + off1, base + off2))
     } else if opcode == RLE_BASE_ADDRESS {
       base = b.addr()
     } else if opcode == RLE_START_END {
       let start = b.addr()
       let end = b.addr()
-      ret.push((start, end))
+      pairs.push((start, end))
     } else if opcode == RLE_START_LENGTH {
       let start = b.addr()
       let len = b.uleb128()
-      ret.push((start, start + len))
+      pairs.push((start, start + len))
     } else {
       raise b.err("unknown rnglists opcode \{opcode.to_int()}")
     }
   }
-  ret
+  let cached = make_cached_range_list(pairs)
+  self.ranges_cache.set(key, cached)
+  cached
+}
+
+///|
+fn Data::entry_contains_pc(
+  self : Data,
+  u : CompileUnit,
+  e : Entry,
+  pc : UInt64,
+) -> Bool raise DwarfError {
+  let (low, has_low) = match e.val(ATTR_LOW_PC) {
+    Some(Addr(a)) => (a, true)
+    _ => (0UL, false)
+  }
+  let (high, has_high) = match e.attr_field(ATTR_HIGH_PC) {
+    Some(hf) =>
+      match (hf.class, hf.val) {
+        (Address, Addr(h)) => (h, true)
+        (Constant, Int(off)) => (low + off.reinterpret_as_uint64(), true)
+        _ => (0UL, false)
+      }
+    None => (0UL, false)
+  }
+  if has_low && has_high && low <= pc && pc < high {
+    return true
+  }
+  if u.vers >= 5 && !self.rng_lists.is_empty() {
+    match e.attr_field(ATTR_RANGES) {
+      None => return false
+      Some(field) =>
+        match (field.class, field.val) {
+          (RangeListPtr, Int(r)) => {
+            let (cu, base) = self.base_address_for_entry(e)
+            return self.dwarf5_ranges_cached(u, cu, base, r).contains(pc)
+          }
+          (RngList, UInt(r)) => {
+            let (cu, base) = self.base_address_for_entry(e)
+            return self
+              .dwarf5_ranges_cached(u, cu, base, r.reinterpret_as_int64())
+              .contains(pc)
+          }
+          _ => return false
+        }
+    }
+  }
+  match e.val(ATTR_RANGES) {
+    Some(Int(r)) if !self.ranges.is_empty() => {
+      let (_, base) = self.base_address_for_entry(e)
+      return self.dwarf2_ranges_cached(u, base, r).contains(pc)
+    }
+    _ => false
+  }
+}
+
+///|
+fn Data::charge_returned_ranges(
+  self : Data,
+  sec_name : String,
+  off : UInt64,
+  count : Int32,
+) -> Unit raise DwarfError {
+  self.returned_range_entries += count.to_int64()
+  if self.returned_range_entries > MAX_TOTAL_RANGE_ENTRIES {
+    raise Decode(
+      sec_name, off, "materialized range entries exceed maximum budget",
+    )
+  }
+}
+
+///|
+/// Return whether entry `e`'s PC ranges cover `pc`, using cached $O(\log K)$
+/// lookup without materializing a copy of the range list.
+pub fn Data::contains_pc(
+  self : Data,
+  e : Entry,
+  pc : UInt64,
+) -> Bool raise DwarfError {
+  let uidx = self.offset_to_unit(e.offset)
+  if uidx < 0 {
+    let (low, has_low) = match e.val(ATTR_LOW_PC) {
+      Some(Addr(a)) => (a, true)
+      _ => (0UL, false)
+    }
+    let (high, has_high) = match e.attr_field(ATTR_HIGH_PC) {
+      Some(hf) =>
+        match (hf.class, hf.val) {
+          (Address, Addr(h)) => (h, true)
+          (Constant, Int(off)) => (low + off.reinterpret_as_uint64(), true)
+          _ => (0UL, false)
+        }
+      None => (0UL, false)
+    }
+    return has_low && has_high && low <= pc && pc < high
+  }
+  self.entry_contains_pc(self.units[uidx], e, pc)
 }
 
 ///|
@@ -1233,17 +1612,26 @@ pub fn Data::ranges(
         match (field.class, field.val) {
           (RangeListPtr, Int(r)) => {
             let (cu, base) = self.base_address_for_entry(e)
-            return self.dwarf5_ranges(u, cu, base, r, ret)
+            let cr = self.dwarf5_ranges_cached(u, cu, base, r)
+            self.charge_returned_ranges("rnglists", e.offset, cr.pairs.length())
+            for pair in cr.pairs {
+              ret.push(pair)
+            }
+            return ret
           }
           (RngList, UInt(r)) => {
             let (cu, base) = self.base_address_for_entry(e)
-            return self.dwarf5_ranges(
+            let cr = self.dwarf5_ranges_cached(
               u,
               cu,
               base,
               r.reinterpret_as_int64(),
-              ret,
             )
+            self.charge_returned_ranges("rnglists", e.offset, cr.pairs.length())
+            for pair in cr.pairs {
+              ret.push(pair)
+            }
+            return ret
           }
           _ => return ret
         }
@@ -1252,7 +1640,12 @@ pub fn Data::ranges(
   match e.val(ATTR_RANGES) {
     Some(Int(r)) if !self.ranges.is_empty() => {
       let (_, base) = self.base_address_for_entry(e)
-      return self.dwarf2_ranges(u, base, r, ret)
+      let cr = self.dwarf2_ranges_cached(u, base, r)
+      self.charge_returned_ranges("ranges", e.offset, cr.pairs.length())
+      for pair in cr.pairs {
+        ret.push(pair)
+      }
+      return ret
     }
     _ => ()
   }

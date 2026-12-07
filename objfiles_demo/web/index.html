@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self'">
   <title>bobzhang/objfile — Pure MoonBit Binary &amp; DWARF Inspector</title>
   <meta name="description" content="Client-side ELF, Mach-O, Universal Fat, PE/COFF, and DWARF v2–v5 inspector and addr2line symbolizer powered by bobzhang/objfile compiled with MoonBit's JS backend.">
   <link rel="stylesheet" href="./style.css">
@@ -19,13 +20,13 @@
       </div>
       <div class="topbar-actions">
         <span class="pill pill-accent">100% Client-Side · MoonBit JS</span>
-        <a class="btn btn-ghost" href="https://github.com/bobzhang/objfile" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-ghost" href="https://mooncakes.io/docs/bobzhang/objfile" target="_blank" rel="noopener">mooncakes.io</a>
+        <a class="btn btn-ghost" href="https://github.com/bobzhang/objfile" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="btn btn-ghost" href="https://mooncakes.io/docs/bobzhang/objfile" target="_blank" rel="noopener noreferrer">mooncakes.io</a>
       </div>
     </header>
 
     <section class="loader-grid">
-      <label class="dropzone" id="dropzone" for="file-input" tabindex="0">
+      <label class="dropzone" id="dropzone" for="file-input" tabindex="0" role="button" aria-label="Drop any binary file or press Enter to choose a file">
         <input id="file-input" type="file" hidden>
         <div class="dropzone-icon" aria-hidden="true">&#8681;</div>
         <div class="dropzone-text">
@@ -43,29 +44,29 @@
       </div>
     </section>
 
-    <section id="error-banner" class="error-banner hidden"></section>
+    <section id="error-banner" class="error-banner hidden" role="alert"></section>
 
     <main id="workspace" class="workspace hidden">
       <section class="summary-bar" id="summary-bar"></section>
       <section id="fat-bar" class="fat-bar hidden"></section>
 
-      <nav class="tabs" role="tablist" aria-label="Binary sections">
-        <button class="tab active" data-tab="overview" role="tab" aria-selected="true">Overview &amp; Size Map</button>
-        <button class="tab" data-tab="sections" role="tab">Sections <span class="badge" id="badge-sections">0</span></button>
-        <button class="tab" data-tab="symbols" role="tab">Symbols <span class="badge" id="badge-symbols">0</span></button>
-        <button class="tab" data-tab="imports" role="tab">Dependencies <span class="badge" id="badge-imports">0</span></button>
-        <button class="tab" data-tab="dwarf" role="tab">DWARF &amp; addr2line <span class="badge" id="badge-dwarf">—</span></button>
+      <nav class="tabs" role="tablist" aria-label="Binary inspection views">
+        <button class="tab active" id="tab-overview" data-tab="overview" role="tab" aria-selected="true" aria-controls="panel-overview">Overview &amp; Size Map</button>
+        <button class="tab" id="tab-sections" data-tab="sections" role="tab" aria-selected="false" aria-controls="panel-sections">Sections <span class="badge" id="badge-sections">0</span></button>
+        <button class="tab" id="tab-symbols" data-tab="symbols" role="tab" aria-selected="false" aria-controls="panel-symbols">Symbols <span class="badge" id="badge-symbols">0</span></button>
+        <button class="tab" id="tab-imports" data-tab="imports" role="tab" aria-selected="false" aria-controls="panel-imports">Dependencies <span class="badge" id="badge-imports">0</span></button>
+        <button class="tab" id="tab-dwarf" data-tab="dwarf" role="tab" aria-selected="false" aria-controls="panel-dwarf">DWARF &amp; addr2line <span class="badge" id="badge-dwarf">—</span></button>
       </nav>
 
-      <section class="tab-panel active" id="panel-overview"></section>
-      <section class="tab-panel" id="panel-sections"></section>
-      <section class="tab-panel" id="panel-symbols"></section>
-      <section class="tab-panel" id="panel-imports"></section>
-      <section class="tab-panel" id="panel-dwarf"></section>
+      <section class="tab-panel active" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview"></section>
+      <section class="tab-panel" id="panel-sections" role="tabpanel" aria-labelledby="tab-sections"></section>
+      <section class="tab-panel" id="panel-symbols" role="tabpanel" aria-labelledby="tab-symbols"></section>
+      <section class="tab-panel" id="panel-imports" role="tabpanel" aria-labelledby="tab-imports"></section>
+      <section class="tab-panel" id="panel-dwarf" role="tabpanel" aria-labelledby="tab-dwarf"></section>
     </main>
 
     <footer class="footer">
-      <span>Powered by <a href="https://github.com/bobzhang/objfile" target="_blank" rel="noopener">bobzhang/objfile</a> (MoonBit port of Go 1.26.5 <code>debug/{dwarf,elf,macho,pe}</code>) compiled with <code>moon build --target js --release</code>.</span>
+      <span>Powered by <a href="https://github.com/bobzhang/objfile" target="_blank" rel="noopener noreferrer">bobzhang/objfile</a> (MoonBit port of Go 1.26.5 <code>debug/{dwarf,elf,macho,pe}</code>) compiled with <code>moon build --target js --release</code>.</span>
     </footer>
   </div>
 

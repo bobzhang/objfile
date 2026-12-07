@@ -56,4 +56,13 @@ test "objfile auto-detects ELF, Mach-O thin, Mach-O fat, PE exec, and COFF obj" 
     err => err.to_string()
   }
   inspect(fake_coff, content="objfile: unrecognized binary format")
+
+  // Java .class file shares 0xCAFEBABE magic with Mach-O Fat -> must return UnknownFormat
+  let java_class = try {
+    ignore(@objfile.parse(b"\xCA\xFE\xBA\xBE\x00\x00\x00\x41\x00\x01"))
+    ""
+  } catch {
+    err => err.to_string()
+  }
+  inspect(java_class, content="objfile: unrecognized binary format")
 }

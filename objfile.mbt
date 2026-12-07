@@ -101,7 +101,12 @@ pub fn parse(input : BytesView) -> ObjectFile raise ObjfileError {
   let m_be = read_u32_be(input, 0)
   let m_le = read_u32_le(input, 0)
   if m_be == @macho.MAGIC_FAT {
-    let f = @macho.parse_fat(input) catch { err => raise MachO(err) }
+    // Java .class files also start with 0xCAFEBABE, followed by minor/major class version
+    // (narch >= 45). Treat NotFat as UnknownFormat.
+    let f = @macho.parse_fat(input) catch {
+      NotFat => raise UnknownFormat
+      err => raise MachO(err)
+    }
     return MachOFat(f)
   }
   if m_be == @macho.MAGIC_32 ||
@@ -205,9 +210,19 @@ pub fn ObjectFile::symbols(
 ) -> Array[SymbolSummary] raise ObjfileError {
   match self {
     Elf(f) => {
-      let syms = f.symbols() catch {
-        NoSymbols => return []
-        err => raise Elf(err)
+      let syms = {
+        let s = f.symbols() catch {
+          NoSymbols => []
+          err => raise Elf(err)
+        }
+        if s.is_empty() {
+          f.dynamic_symbols() catch {
+            NoSymbols => []
+            err => raise Elf(err)
+          }
+        } else {
+          s
+        }
       }
       let out : Array[SymbolSummary] = Array(capacity=syms.length())
       for s in syms {

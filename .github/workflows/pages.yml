@@ -1,26 +1,28 @@
 name: Pages
 
 on:
-  push:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.ref }}
           persist-credentials: false
 
       - name: Install MoonBit
@@ -36,29 +38,41 @@ jobs:
           node-version: 22
 
       - name: Install esbuild
-        run: npm install --global esbuild@0.24
+        run: npm install --global esbuild@0.24.2
 
       - name: Build demo site
         run: ./objfiles_demo/build.sh _site
 
       - name: Smoke test JS bundle
         run: |
+          node --check _site/app.js
           node --input-type=module <<'EOF'
           import fs from 'node:fs';
-          import { inspect_binary, symbolize_pc } from './_site/objfiles_demo.js';
+          import { inspect_binary, inspect_fat_slice, symbolize_pc } from './_site/objfiles_demo.js';
 
-          const elf = new Uint8Array(fs.readFileSync('./_site/samples/elf64_x86_64_d5.o'));
-          const report = JSON.parse(inspect_binary(elf));
-          if (!report.ok || report.format !== 'ELF' || !report.dwarf.available) {
-            console.error(report);
-            process.exit(1);
+          for (const name of fs.readdirSync('./_site/samples').sort()) {
+            const bytes = new Uint8Array(fs.readFileSync(`./_site/samples/${name}`));
+            const report = JSON.parse(inspect_binary(bytes));
+            if (!report.ok) {
+              console.error(name, report);
+              process.exit(1);
+            }
+            if (report.dwarf.sample_pcs.length > 0) {
+              const sym = JSON.parse(symbolize_pc(bytes, report.dwarf.sample_pcs[0], 0));
+              if (!sym.ok || !sym.results[0]?.file) {
+                console.error(name, sym);
+                process.exit(1);
+              }
+            }
+            if (report.fat_arches.length > 1) {
+              const s1 = JSON.parse(inspect_fat_slice(bytes, 1));
+              if (!s1.ok || s1.active_slice !== 1) {
+                console.error(name, s1);
+                process.exit(1);
+              }
+            }
           }
-          const sym = JSON.parse(symbolize_pc(elf, report.dwarf.sample_pcs[0], 0));
-          if (!sym.ok || !sym.results[0]?.file) {
-            console.error(sym);
-            process.exit(1);
-          }
-          console.log('smoke ok:', report.format, report.header.arch, sym.results[0]);
+          console.log('all samples smoke ok');
           EOF
 
       - uses: actions/upload-pages-artifact@v3
@@ -68,6 +82,9 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

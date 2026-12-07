@@ -361,21 +361,41 @@ fn zlib_decompress_exact(
       "compressed DWARF section exceeds maximum decompression budget",
     )
   }
-  budget_rem.val -= expected_len
+  if expected_len > input.length().to_uint64() * 1032UL + 64UL {
+    raise Format("compressed DWARF section size exceeds maximum deflate ratio")
+  }
   let want = expected_len.to_int()
   let dec = @zlib.Decoder()
-  let out = FixedArray::make(want, b'\x00')
+  let init_cap = if want < 65536 { want } else { 65536 }
+  let mut out = FixedArray::make(init_cap, b'\x00')
   let extra = FixedArray::make(1, b'\x00')
   let mut in_pos = 0
   let mut out_pos = 0
   while !dec.is_finished() {
     let rem = input[in_pos:]
     if out_pos < want {
+      if out_pos == out.length() {
+        let next_cap = if out.length() > want / 2 {
+          want
+        } else {
+          out.length() * 2
+        }
+        let grown = FixedArray::make(next_cap, b'\x00')
+        FixedArray::unsafe_blit(grown, 0, out, 0, out_pos)
+        out = grown
+      }
       let res = dec.step(rem, out.mut_view(start=out_pos)) catch {
         err => raise Format("zlib: \{err.to_string()}")
       }
       in_pos += res.consumed
       out_pos += res.produced
+      let prod = res.produced.to_uint64()
+      if prod > budget_rem.val {
+        raise Format(
+          "compressed DWARF section exceeds maximum decompression budget",
+        )
+      }
+      budget_rem.val -= prod
       if res.consumed == 0 && res.produced == 0 && !dec.is_finished() {
         raise Format("zlib: truncated stream")
       }
@@ -815,6 +835,12 @@ pub fn parse_fat(input : BytesView) -> FatFile raise MachoError {
     raise Format("fat file too short")
   }
   let narch = read_u32(input, 4, true)
+  // Java .class files share 0xCAFEBABE magic with u16 minor + u16 major (>= 45).
+  let major = narch & 0xFFFFU
+  let minor = narch >> 16
+  if major >= 45U && (minor == 0U || minor == 0xFFFFU) {
+    raise NotFat
+  }
   if narch == 0U {
     raise Format("fat file contains no images")
   }
@@ -958,8 +984,7 @@ fn macho_dwarf_section_data(
   budget_rem : Ref[UInt64],
 ) -> Bytes raise MachoError {
   let raw = s.data()
-  if s.name.has_prefix("__zdebug_") &&
-    raw.length() >= 12 &&
+  if raw.length() >= 12 &&
     raw[0] == b'Z' &&
     raw[1] == b'L' &&
     raw[2] == b'I' &&

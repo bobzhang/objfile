@@ -4,6 +4,8 @@ import {
   symbolize_pc,
 } from "./objfiles_demo.js";
 
+const MAX_FILE_BYTES = 64 * 1024 * 1024; // 64 MiB browser safety limit
+
 const SAMPLES = [
   { file: "elf64_x86_64_d5.o", label: "ELF64 x86_64 (DWARF v5)", group: "elf" },
   { file: "elf64_x86_64_gz.o", label: "ELF64 zlib SHF_COMPRESSED", group: "elf" },
@@ -38,12 +40,27 @@ const state = {
   symResults: null,
 };
 
+let loadSeq = 0;
+let activeFetchCtrl = null;
+
 function esc(s) {
   return String(s ?? "")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function parseHexBigInt(s) {
+  if (typeof s !== "string" || !/^0[xX][0-9a-fA-F]+$/.test(s)) {
+    return -1n;
+  }
+  try {
+    return BigInt(s);
+  } catch {
+    return -1n;
+  }
 }
 
 function fmtBytes(n) {
@@ -92,11 +109,18 @@ function hideError() {
 
 function analyzeBytes(bytes, fileName, sliceIndex = -1) {
   hideError();
-  const t0 = performance.now();
-  const raw = sliceIndex >= 0
-    ? inspect_fat_slice(bytes, sliceIndex)
-    : inspect_binary(bytes);
-  const elapsed = performance.now() - t0;
+  let raw;
+  let elapsed = 0;
+  try {
+    const t0 = performance.now();
+    raw = sliceIndex >= 0
+      ? inspect_fat_slice(bytes, sliceIndex)
+      : inspect_binary(bytes);
+    elapsed = performance.now() - t0;
+  } catch (e) {
+    showError(`Parser error (${fileName}): ${e?.message || String(e)}`);
+    return;
+  }
   let report;
   try {
     report = JSON.parse(raw);
@@ -108,6 +132,14 @@ function analyzeBytes(bytes, fileName, sliceIndex = -1) {
     showError(`Parse error (${fileName}): ${report.error}`);
     return;
   }
+  // Precompute BigInt sort keys once per loaded report
+  for (const s of report.sections || []) {
+    s._addrKey = parseHexBigInt(s.addr);
+  }
+  for (const s of report.symbols || []) {
+    s._addrKey = parseHexBigInt(s.addr);
+  }
+
   state.bytes = bytes;
   state.fileName = fileName;
   state.report = report;
@@ -117,7 +149,6 @@ function analyzeBytes(bytes, fileName, sliceIndex = -1) {
   state.impQuery = "";
   state.dieQuery = "";
 
-  // Pre-populate addr2line input with sample PCs from DWARF if available
   const pcs = report.dwarf?.sample_pcs || [];
   if (pcs.length > 0) {
     state.pcInput = pcs.slice(0, 4).join(" ");
@@ -137,11 +168,11 @@ function runSymbolize() {
     return;
   }
   const slice = state.report?.active_slice >= 0 ? state.report.active_slice : 0;
-  const raw = symbolize_pc(state.bytes, state.pcInput, slice);
   try {
+    const raw = symbolize_pc(state.bytes, state.pcInput, slice);
     state.symResults = JSON.parse(raw);
   } catch (e) {
-    state.symResults = { ok: false, error: e.message };
+    state.symResults = { ok: false, error: e?.message || String(e) };
   }
 }
 
@@ -149,7 +180,9 @@ function jumpToAddr2Line(pcHex) {
   state.pcInput = pcHex;
   runSymbolize();
   setActiveTab("dwarf");
-  renderDwarf();
+  const pcInput = document.getElementById("pc-input");
+  if (pcInput) pcInput.value = pcHex;
+  renderAddr2LineResults();
 }
 
 function renderSummary() {
@@ -190,10 +223,12 @@ function renderSummary() {
     fatBar.classList.add("hidden");
   }
 
-  document.getElementById("badge-sections").textContent = String(r.sections.length);
+  const secTotal = r.sections_total ?? r.sections.length;
+  document.getElementById("badge-sections").textContent = String(secTotal);
   document.getElementById("badge-symbols").textContent = String(r.symbols_total);
+  const depCount = r.imports.libraries.length + r.imports.rpaths.length;
   document.getElementById("badge-imports").textContent = String(
-    r.imports.libraries.length + r.imports.rpaths.length
+    depCount > 0 ? depCount : (r.imports.symbols_total || 0)
   );
   document.getElementById("badge-dwarf").textContent = r.dwarf.available
     ? `${r.dwarf.unit_count} CU`
@@ -218,9 +253,10 @@ function renderOverview() {
     mapItems.push({ name: `Other (${nonZeroSecs.length - 12} sections)`, size: otherSize, color: "#475569" });
   }
 
-  const dwarfFilesCount = (r.dwarf.units || []).reduce((acc, u) => acc + (u.files?.length || 0), 0);
+  const dwarfFilesCount = (r.dwarf.units || []).reduce((acc, u) => acc + (u.files_total ?? u.files?.length ?? 0), 0);
   const dwarfLinesCount = (r.dwarf.units || []).reduce((acc, u) => acc + (u.line_count || 0), 0);
   const compressedCount = r.sections.filter((s) => s.compressed).length;
+  const secTotal = r.sections_total ?? r.sections.length;
 
   const panel = document.getElementById("panel-overview");
   panel.innerHTML = `
@@ -232,13 +268,13 @@ function renderOverview() {
       </div>
       <div class="stat-card">
         <div class="stat-label">Sections</div>
-        <div class="stat-value">${r.sections.length}</div>
-        <div class="stat-sub">${compressedCount > 0 ? `${compressedCount} zlib-compressed` : `${fmtBytes(totalSecBytes)} mapped`}</div>
+        <div class="stat-value">${secTotal.toLocaleString()}</div>
+        <div class="stat-sub">${compressedCount > 0 ? `${compressedCount} compressed` : `${fmtBytes(totalSecBytes)} mapped`}</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Symbols</div>
         <div class="stat-value">${r.symbols_total.toLocaleString()}</div>
-        <div class="stat-sub">${r.symbols_total > r.symbols.length ? `showing first ${r.symbols.length}` : "all loaded"}</div>
+        <div class="stat-sub">${r.symbols_total > r.symbols.length ? `showing first ${r.symbols.length.toLocaleString()}` : "all loaded"}</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Dynamic Imports</div>
@@ -298,22 +334,7 @@ function renderOverview() {
   `;
 }
 
-function renderSections() {
-  const r = state.report;
-  const q = state.secQuery.toLowerCase();
-  const maxSz = Math.max(1, ...r.sections.map((s) => s.size));
-  let list = r.sections.filter((s) =>
-    !q ||
-    s.name.toLowerCase().includes(q) ||
-    (s.segment || "").toLowerCase().includes(q) ||
-    (s.flags || "").toLowerCase().includes(q)
-  );
-  if (state.secSort === "size") {
-    list = list.slice().sort((a, b) => b.size - a.size);
-  } else if (state.secSort === "addr") {
-    list = list.slice().sort((a, b) => BigInt(a.addr) < BigInt(b.addr) ? -1 : BigInt(a.addr) > BigInt(b.addr) ? 1 : 0);
-  }
-
+function renderSectionsShell() {
   const panel = document.getElementById("panel-sections");
   panel.innerHTML = `
     <div class="toolbar">
@@ -324,6 +345,46 @@ function renderSections() {
         <button class="btn btn-sm sort-btn ${state.secSort === "addr" ? "active" : ""}" data-sec-sort="addr">By Address</button>
       </div>
     </div>
+    <div id="sec-results"></div>
+  `;
+  const inp = document.getElementById("sec-search");
+  inp.addEventListener("input", () => {
+    state.secQuery = inp.value;
+    renderSectionsResults();
+  });
+  panel.querySelectorAll("[data-sec-sort]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.secSort = b.dataset.secSort;
+      panel.querySelectorAll("[data-sec-sort]").forEach((x) => {
+        x.classList.toggle("active", x.dataset.secSort === state.secSort);
+      });
+      renderSectionsResults();
+    });
+  });
+  renderSectionsResults();
+}
+
+function renderSectionsResults() {
+  const r = state.report;
+  const q = state.secQuery.toLowerCase();
+  const maxSz = r.sections.reduce((m, s) => (s.size > m ? s.size : m), 1);
+  let list = r.sections.filter((s) =>
+    !q ||
+    s.name.toLowerCase().includes(q) ||
+    (s.segment || "").toLowerCase().includes(q) ||
+    (s.flags || "").toLowerCase().includes(q)
+  );
+  if (state.secSort === "size") {
+    list = list.slice().sort((a, b) => b.size - a.size);
+  } else if (state.secSort === "addr") {
+    list = list.slice().sort((a, b) => (a._addrKey < b._addrKey ? -1 : a._addrKey > b._addrKey ? 1 : 0));
+  }
+
+  const container = document.getElementById("sec-results");
+  if (!container) return;
+  const visible = list.slice(0, 500);
+  const secTotal = r.sections_total ?? r.sections.length;
+  container.innerHTML = `
     <div class="table-wrap">
       <table>
         <thead>
@@ -336,12 +397,12 @@ function renderSections() {
           </tr>
         </thead>
         <tbody>
-          ${list.map((s) => {
+          ${visible.map((s) => {
             const pct = Math.min(100, (s.size / maxSz) * 100);
             const label = s.segment ? `<span class="muted">${esc(s.segment)},</span>${esc(s.name)}` : esc(s.name || "(unnamed)");
             return `
               <tr>
-                <td class="mono">${label}${s.compressed ? `<span class="tag-pill tag-zlib">ZLIB</span>` : ""}</td>
+                <td class="mono">${label}${s.compressed ? `<span class="tag-pill tag-zlib">COMPRESSED</span>` : ""}</td>
                 <td class="hex">${esc(s.addr)}</td>
                 <td class="hex">${esc(s.offset)}</td>
                 <td class="num">
@@ -357,25 +418,41 @@ function renderSections() {
         </tbody>
       </table>
     </div>
+    ${list.length > 500 || secTotal > r.sections.length ? `<p class="muted" style="margin-top:8px;font-size:12px;">Showing ${visible.length.toLocaleString()} of ${list.length.toLocaleString()} matching sections (${secTotal.toLocaleString()} total in binary).</p>` : ""}
   `;
-
-  const inp = document.getElementById("sec-search");
-  inp.addEventListener("input", () => {
-    state.secQuery = inp.value;
-    renderSections();
-    const n = document.getElementById("sec-search");
-    n.focus();
-    n.setSelectionRange(n.value.length, n.value.length);
-  });
-  panel.querySelectorAll("[data-sec-sort]").forEach((b) => {
-    b.addEventListener("click", () => {
-      state.secSort = b.dataset.secSort;
-      renderSections();
-    });
-  });
 }
 
-function renderSymbols() {
+function renderSymbolsShell() {
+  const panel = document.getElementById("panel-symbols");
+  panel.innerHTML = `
+    <div class="toolbar">
+      <input class="search-input" id="sym-search" placeholder="Filter symbols by name, address, or type..." value="${esc(state.symQuery)}">
+      <div class="sort-group">
+        <button class="btn btn-sm sort-btn ${state.symSort === "order" ? "active" : ""}" data-sym-sort="order">Table Order</button>
+        <button class="btn btn-sm sort-btn ${state.symSort === "size" ? "active" : ""}" data-sym-sort="size">Largest First</button>
+        <button class="btn btn-sm sort-btn ${state.symSort === "addr" ? "active" : ""}" data-sym-sort="addr">By Address</button>
+      </div>
+    </div>
+    <div id="sym-results"></div>
+  `;
+  const inp = document.getElementById("sym-search");
+  inp.addEventListener("input", () => {
+    state.symQuery = inp.value;
+    renderSymbolsResults();
+  });
+  panel.querySelectorAll("[data-sym-sort]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.symSort = b.dataset.symSort;
+      panel.querySelectorAll("[data-sym-sort]").forEach((x) => {
+        x.classList.toggle("active", x.dataset.symSort === state.symSort);
+      });
+      renderSymbolsResults();
+    });
+  });
+  renderSymbolsResults();
+}
+
+function renderSymbolsResults() {
   const r = state.report;
   const q = state.symQuery.toLowerCase();
   let list = r.symbols.filter((s) =>
@@ -387,69 +464,48 @@ function renderSymbols() {
   if (state.symSort === "size") {
     list = list.slice().sort((a, b) => b.size - a.size);
   } else if (state.symSort === "addr") {
-    list = list.slice().sort((a, b) => BigInt(a.addr) < BigInt(b.addr) ? -1 : BigInt(a.addr) > BigInt(b.addr) ? 1 : 0);
+    list = list.slice().sort((a, b) => (a._addrKey < b._addrKey ? -1 : a._addrKey > b._addrKey ? 1 : 0));
   }
 
-  const panel = document.getElementById("panel-symbols");
-  panel.innerHTML = `
-    <div class="toolbar">
-      <input class="search-input" id="sym-search" placeholder="Filter symbols by name, address, or type..." value="${esc(state.symQuery)}">
-      <div class="sort-group">
-        <button class="btn btn-sm sort-btn ${state.symSort === "order" ? "active" : ""}" data-sym-sort="order">Table Order</button>
-        <button class="btn btn-sm sort-btn ${state.symSort === "size" ? "active" : ""}" data-sym-sort="size">Largest First</button>
-        <button class="btn btn-sm sort-btn ${state.symSort === "addr" ? "active" : ""}" data-sym-sort="addr">By Address</button>
-      </div>
-    </div>
-    ${list.length === 0 ? `<div class="empty-state">No symbols match (or binary is stripped).</div>` : `
-      <div class="table-wrap">
-        <table>
-          <thead>
+  const container = document.getElementById("sym-results");
+  if (!container) return;
+  if (list.length === 0) {
+    container.innerHTML = `<div class="empty-state">No symbols match (or binary is stripped).</div>`;
+    return;
+  }
+  const visible = list.slice(0, 500);
+  container.innerHTML = `
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Address (click for addr2line)</th>
+            <th style="text-align:right">Size</th>
+            <th>Kind</th>
+            <th>Symbol Name</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${visible.map((s) => `
             <tr>
-              <th>Address (click for addr2line)</th>
-              <th style="text-align:right">Size</th>
-              <th>Kind</th>
-              <th>Symbol Name</th>
+              <td><button class="addr-link" data-jump-pc="${esc(s.addr)}" title="Symbolize ${esc(s.addr)} in addr2line">${esc(s.addr)}</button></td>
+              <td class="num">${s.size > 0 ? fmtBytes(s.size) : "—"}</td>
+              <td><span class="tag-pill">${esc(s.kind)}</span></td>
+              <td class="mono" style="word-break:break-all">${esc(s.name)}</td>
             </tr>
-          </thead>
-          <tbody>
-            ${list.slice(0, 500).map((s) => `
-              <tr>
-                <td><button class="addr-link" data-jump-pc="${esc(s.addr)}" title="Symbolize ${esc(s.addr)} in addr2line">${esc(s.addr)}</button></td>
-                <td class="num">${s.size > 0 ? fmtBytes(s.size) : "—"}</td>
-                <td><span class="tag-pill">${esc(s.kind)}</span></td>
-                <td class="mono" style="word-break:break-all">${esc(s.name)}</td>
-              </tr>
-            `).join("")}
-          </tbody>
-        </table>
-      </div>
-      ${list.length > 500 ? `<p class="muted" style="margin-top:8px;font-size:12px;">Showing first 500 of ${list.length.toLocaleString()} matching symbols. Use the filter box to narrow down.</p>` : ""}
-    `}
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+    ${list.length > 500 || r.symbols_total > r.symbols.length ? `<p class="muted" style="margin-top:8px;font-size:12px;">Showing first ${visible.length.toLocaleString()} of ${list.length.toLocaleString()} matching symbols (${r.symbols_total.toLocaleString()} total). Use the filter box to narrow down.</p>` : ""}
   `;
-
-  const inp = document.getElementById("sym-search");
-  inp.addEventListener("input", () => {
-    state.symQuery = inp.value;
-    renderSymbols();
-    const n = document.getElementById("sym-search");
-    n.focus();
-    n.setSelectionRange(n.value.length, n.value.length);
-  });
-  panel.querySelectorAll("[data-sym-sort]").forEach((b) => {
-    b.addEventListener("click", () => {
-      state.symSort = b.dataset.symSort;
-      renderSymbols();
-    });
-  });
-  panel.querySelectorAll("[data-jump-pc]").forEach((b) => {
+  container.querySelectorAll("[data-jump-pc]").forEach((b) => {
     b.addEventListener("click", () => jumpToAddr2Line(b.dataset.jumpPc));
   });
 }
 
-function renderImports() {
+function renderImportsShell() {
   const imp = state.report.imports;
-  const q = state.impQuery.toLowerCase();
-  const syms = imp.symbols.filter((s) => !q || s.toLowerCase().includes(q));
   const panel = document.getElementById("panel-imports");
   panel.innerHTML = `
     <div class="card">
@@ -476,49 +532,49 @@ function renderImports() {
         <div class="toolbar">
           <input class="search-input" id="imp-search" placeholder="Filter imported symbols (e.g. printf, kernel32)..." value="${esc(state.impQuery)}">
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>#</th><th>Imported Symbol</th></tr></thead>
-            <tbody>
-              ${syms.slice(0, 400).map((s, i) => `
-                <tr>
-                  <td class="muted mono" style="width:52px">${i + 1}</td>
-                  <td class="mono">${esc(s)}</td>
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>
-        </div>
+        <div id="imp-results"></div>
       ` : `<div class="empty-state">No dynamically imported symbols.</div>`}
     </div>
   `;
-
   const inp = document.getElementById("imp-search");
   if (inp) {
     inp.addEventListener("input", () => {
       state.impQuery = inp.value;
-      renderImports();
-      const n = document.getElementById("imp-search");
-      n.focus();
-      n.setSelectionRange(n.value.length, n.value.length);
+      renderImportsResults();
     });
+    renderImportsResults();
   }
 }
 
-function renderDwarf() {
+function renderImportsResults() {
+  const imp = state.report.imports;
+  const q = state.impQuery.toLowerCase();
+  const syms = imp.symbols.filter((s) => !q || s.toLowerCase().includes(q));
+  const container = document.getElementById("imp-results");
+  if (!container) return;
+  const visible = syms.slice(0, 400);
+  container.innerHTML = `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>#</th><th>Imported Symbol</th></tr></thead>
+        <tbody>
+          ${visible.map((s, i) => `
+            <tr>
+              <td class="muted mono" style="width:52px">${i + 1}</td>
+              <td class="mono">${esc(s)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+    ${syms.length > 400 || imp.symbols_total > imp.symbols.length ? `<p class="muted" style="margin-top:8px;font-size:12px;">Showing ${visible.length.toLocaleString()} of ${syms.length.toLocaleString()} matching imported symbols (${imp.symbols_total.toLocaleString()} total).</p>` : ""}
+  `;
+}
+
+function renderDwarfShell() {
   const dw = state.report.dwarf;
   const panel = document.getElementById("panel-dwarf");
   const samplePcs = dw.sample_pcs || [];
-  const q = state.dieQuery.toLowerCase();
-  const dies = (dw.dies || []).filter((d) => {
-    if (!q) return true;
-    if (d.tag.toLowerCase().includes(q) || d.name.toLowerCase().includes(q) || d.offset.toLowerCase().includes(q)) {
-      return true;
-    }
-    return (d.attrs || []).some(([k, v]) => k.toLowerCase().includes(q) || v.toLowerCase().includes(q));
-  });
-
-  const symRows = state.symResults?.ok ? state.symResults.results : [];
 
   panel.innerHTML = `
     <div class="card">
@@ -536,44 +592,7 @@ function renderDwarf() {
           ${samplePcs.map((pc) => `<button class="pc-chip" data-sample-pc="${esc(pc)}">${esc(pc)}</button>`).join("")}
         </div>
       ` : ""}
-      ${symRows.length > 0 ? `
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>PC</th>
-                <th>Function</th>
-                <th>Source Location</th>
-                <th>Nearest Symbol</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${symRows.map((row) => {
-                if (row.error) {
-                  return `<tr><td class="hex">${esc(row.input)}</td><td colspan="3" style="color:#fda4af">${esc(row.error)}</td></tr>`;
-                }
-                const loc = row.file
-                  ? `${esc(row.file)}:${row.line}${row.column > 0 ? `:${row.column}` : ""}`
-                  : `<span class="muted">no DWARF line match</span>`;
-                const fn = row.function
-                  ? `<strong style="color:var(--emerald)">${esc(row.function)}</strong>`
-                  : `<span class="muted">—</span>`;
-                const near = row.nearest_symbol
-                  ? `${esc(row.nearest_symbol)} <span class="muted">+${esc(row.symbol_offset)}</span>`
-                  : `<span class="muted">—</span>`;
-                return `
-                  <tr>
-                    <td class="hex">${esc(row.pc)}</td>
-                    <td class="mono">${fn}</td>
-                    <td class="mono">${loc}</td>
-                    <td class="mono">${near}</td>
-                  </tr>
-                `;
-              }).join("")}
-            </tbody>
-          </table>
-        </div>
-      ` : `<div class="empty-state">Enter a hex address above (or click any symbol address in the Symbols tab) to symbolize it.</div>`}
+      <div id="addr2line-results"></div>
     </div>
 
     ${!dw.available ? `
@@ -582,57 +601,47 @@ function renderDwarf() {
         <div class="empty-state">No DWARF debug sections found in this binary (${esc(dw.error || "stripped")}). Try one of the DWARF samples above or drop an unstripped binary compiled with <code>-g</code>.</div>
       </div>
     ` : `
+      ${dw.partial_error ? `<div class="error-banner" role="status">Partial DWARF decode warning: ${esc(dw.partial_error)}</div>` : ""}
       <div class="card">
-        <h2>Compile Units (${dw.units.length})</h2>
-        ${dw.units.map((u) => `
-          <div class="kv" style="margin-bottom:10px;">
-            <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
-              <strong class="mono" style="color:var(--emerald)">${esc(u.name || "(anonymous CU)")}</strong>
-              <span class="muted mono">offset ${esc(u.offset)} · ${u.line_count} line entries</span>
-            </div>
-            ${u.comp_dir ? `<div class="muted mono" style="font-size:12px;">comp_dir: ${esc(u.comp_dir)}</div>` : ""}
-            ${u.producer ? `<div class="muted mono" style="font-size:12px;">producer: ${esc(u.producer)}</div>` : ""}
-            ${u.ranges.length > 0 ? `
-              <div class="muted mono" style="font-size:12px;margin-top:4px;">
-                PC ranges: ${u.ranges.map(([lo, hi]) => `[${esc(lo)}, ${esc(hi)})`).join(", ")}
+        <h2>Compile Units (${dw.units.length}${dw.units_total > dw.units.length ? ` of ${dw.units_total}` : ""})</h2>
+        ${dw.units.map((u) => {
+          const filesShown = (u.files || []).slice(0, 24);
+          const filesTotal = u.files_total ?? (u.files || []).length;
+          return `
+            <div class="kv" style="margin-bottom:10px;">
+              <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+                <strong class="mono" style="color:var(--emerald)">${esc(u.name || "(anonymous CU)")}</strong>
+                <span class="muted mono">offset ${esc(u.offset)} · ${u.line_count} line entries</span>
               </div>
-            ` : ""}
-            ${u.files.length > 0 ? `
-              <div style="margin-top:8px;">
-                <div class="kv-k" style="margin-bottom:4px;">Line-Table Source Files (${u.files.length})</div>
-                <div class="list-pills">
-                  ${u.files.slice(0, 24).map((f) => `<span class="tag-pill">${esc(f)}</span>`).join("")}
+              ${u.comp_dir ? `<div class="muted mono" style="font-size:12px;">comp_dir: ${esc(u.comp_dir)}</div>` : ""}
+              ${u.producer ? `<div class="muted mono" style="font-size:12px;">producer: ${esc(u.producer)}</div>` : ""}
+              ${u.ranges.length > 0 ? `
+                <div class="muted mono" style="font-size:12px;margin-top:4px;">
+                  PC ranges: ${u.ranges.map(([lo, hi]) => `[${esc(lo)}, ${esc(hi)})`).join(", ")}
                 </div>
-              </div>
-            ` : ""}
-          </div>
-        `).join("")}
+              ` : ""}
+              ${filesTotal > 0 ? `
+                <div style="margin-top:8px;">
+                  <div class="kv-k" style="margin-bottom:4px;">Line-Table Source Files (${filesTotal})</div>
+                  <div class="list-pills">
+                    ${filesShown.map((f) => `<span class="tag-pill">${esc(f)}</span>`).join("")}
+                    ${filesTotal > filesShown.length ? `<span class="tag-pill">+${filesTotal - filesShown.length} more</span>` : ""}
+                  </div>
+                </div>
+              ` : ""}
+            </div>
+          `;
+        }).join("")}
       </div>
 
       <div class="card">
         <h2>
-          <span>DWARF DIE Tree (${dies.length}${dw.dies_truncated ? "+ truncated" : ""})</span>
+          <span id="die-heading">DWARF DIE Tree (${(dw.dies || []).length}${dw.dies_truncated ? "+ truncated" : ""})</span>
         </h2>
         <div class="toolbar">
           <input class="search-input" id="die-search" placeholder="Filter DIEs by tag, name, or attribute (e.g. subprogram, int, low_pc)..." value="${esc(state.dieQuery)}">
         </div>
-        <div class="die-list">
-          ${dies.map((d) => `
-            <div class="die-row" style="padding-left:${6 + Math.min(d.depth, 10) * 18}px">
-              <div>
-                <span class="die-off">${esc(d.offset)}</span>
-                <span class="die-tag">${esc(d.tag)}</span>
-                ${d.name ? `<span class="die-name">${esc(d.name)}</span>` : ""}
-                ${d.low_pc ? `<button class="addr-link" style="margin-left:8px;font-size:11.5px;" data-die-pc="${esc(d.low_pc)}">[${esc(d.low_pc)}..${esc(d.high_pc)})</button>` : ""}
-              </div>
-              ${d.attrs.length > 0 ? `
-                <div class="die-attrs">
-                  ${d.attrs.map(([k, v]) => `<span><span class="die-attr-k">${esc(k)}</span>=<span class="die-attr-v">${esc(v)}</span></span>`).join("")}
-                </div>
-              ` : ""}
-            </div>
-          `).join("")}
-        </div>
+        <div id="die-results"></div>
       </div>
     `}
   `;
@@ -642,8 +651,11 @@ function renderDwarf() {
   const submitPc = () => {
     state.pcInput = pcInput.value;
     runSymbolize();
-    renderDwarf();
+    renderAddr2LineResults();
   };
+  pcInput.addEventListener("input", () => {
+    state.pcInput = pcInput.value;
+  });
   pcGo.addEventListener("click", submitPc);
   pcInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") submitPc();
@@ -651,49 +663,151 @@ function renderDwarf() {
   panel.querySelectorAll("[data-sample-pc]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.pcInput = btn.dataset.samplePc;
+      pcInput.value = state.pcInput;
       runSymbolize();
-      renderDwarf();
+      renderAddr2LineResults();
     });
   });
-  panel.querySelectorAll("[data-die-pc]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.pcInput = btn.dataset.diePc;
-      runSymbolize();
-      renderDwarf();
-    });
-  });
+
   const dieSearch = document.getElementById("die-search");
   if (dieSearch) {
     dieSearch.addEventListener("input", () => {
       state.dieQuery = dieSearch.value;
-      renderDwarf();
-      const n = document.getElementById("die-search");
-      n.focus();
-      n.setSelectionRange(n.value.length, n.value.length);
+      renderDieResults();
     });
+    renderDieResults();
   }
+  renderAddr2LineResults();
+}
+
+function renderAddr2LineResults() {
+  const container = document.getElementById("addr2line-results");
+  if (!container) return;
+  if (state.symResults && !state.symResults.ok) {
+    container.innerHTML = `<div class="error-banner" role="alert">${esc(state.symResults.error || "Symbolization failed")}</div>`;
+    return;
+  }
+  const symRows = state.symResults?.ok ? state.symResults.results : [];
+  if (symRows.length === 0) {
+    container.innerHTML = `<div class="empty-state">Enter a hex address above (or click any symbol address in the Symbols tab) to symbolize it.</div>`;
+    return;
+  }
+  container.innerHTML = `
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>PC</th>
+            <th>Function</th>
+            <th>Source Location</th>
+            <th>Nearest Symbol</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${symRows.map((row) => {
+            if (row.error) {
+              return `<tr><td class="hex">${esc(row.input)}</td><td colspan="3" style="color:#fda4af">${esc(row.error)}</td></tr>`;
+            }
+            const loc = row.file
+              ? `${esc(row.file)}:${row.line}${row.column > 0 ? `:${row.column}` : ""}`
+              : `<span class="muted">no DWARF line match</span>`;
+            const fn = row.function
+              ? `<strong style="color:var(--emerald)">${esc(row.function)}</strong>`
+              : `<span class="muted">—</span>`;
+            const near = row.nearest_symbol
+              ? `${esc(row.nearest_symbol)} <span class="muted">+${esc(row.symbol_offset)}</span>`
+              : `<span class="muted">—</span>`;
+            return `
+              <tr>
+                <td class="hex">${esc(row.pc)}</td>
+                <td class="mono">${fn}</td>
+                <td class="mono">${loc}</td>
+                <td class="mono">${near}</td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>
+    ${state.symResults?.tokens_truncated ? `<p class="muted" style="margin-top:8px;font-size:12px;">Input truncated to the first 64 addresses.</p>` : ""}
+  `;
+}
+
+function renderDieResults() {
+  const dw = state.report.dwarf;
+  const container = document.getElementById("die-results");
+  if (!container || !dw.available) return;
+  const q = state.dieQuery.toLowerCase();
+  const dies = (dw.dies || []).filter((d) => {
+    if (!q) return true;
+    if (d.tag.toLowerCase().includes(q) || d.name.toLowerCase().includes(q) || d.offset.toLowerCase().includes(q)) {
+      return true;
+    }
+    return (d.attrs || []).some(([k, v]) => k.toLowerCase().includes(q) || v.toLowerCase().includes(q));
+  });
+  const heading = document.getElementById("die-heading");
+  if (heading) {
+    heading.textContent = `DWARF DIE Tree (${dies.length}${dw.dies_truncated ? "+ truncated" : ""})`;
+  }
+  container.innerHTML = `
+    <div class="die-list">
+      ${dies.map((d) => `
+        <div class="die-row" style="padding-left:${6 + Math.min(d.depth, 10) * 18}px">
+          <div>
+            <span class="die-off">${esc(d.offset)}</span>
+            <span class="die-tag">${esc(d.tag)}</span>
+            ${d.name ? `<span class="die-name">${esc(d.name)}</span>` : ""}
+            ${d.low_pc ? `<button class="addr-link" style="margin-left:8px;font-size:11.5px;" data-die-pc="${esc(d.low_pc)}">[${esc(d.low_pc)}..${esc(d.high_pc)})</button>` : ""}
+          </div>
+          ${d.attrs.length > 0 ? `
+            <div class="die-attrs">
+              ${d.attrs.map(([k, v]) => `<span><span class="die-attr-k">${esc(k)}</span>=<span class="die-attr-v">${esc(v)}</span></span>`).join("")}
+            </div>
+          ` : ""}
+        </div>
+      `).join("")}
+    </div>
+  `;
+  container.querySelectorAll("[data-die-pc]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.pcInput = btn.dataset.diePc;
+      const pcInput = document.getElementById("pc-input");
+      if (pcInput) pcInput.value = state.pcInput;
+      runSymbolize();
+      renderAddr2LineResults();
+    });
+  });
 }
 
 function renderAll() {
   renderSummary();
   renderOverview();
-  renderSections();
-  renderSymbols();
-  renderImports();
-  renderDwarf();
+  renderSectionsShell();
+  renderSymbolsShell();
+  renderImportsShell();
+  renderDwarfShell();
 }
 
 async function loadSample(sampleFile) {
+  const mySeq = ++loadSeq;
+  if (activeFetchCtrl) {
+    activeFetchCtrl.abort();
+  }
+  const ctrl = new AbortController();
+  activeFetchCtrl = ctrl;
+
   state.activeSample = sampleFile;
   document.querySelectorAll(".sample-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.sample === sampleFile);
   });
   try {
-    const resp = await fetch(`./samples/${sampleFile}`);
+    const resp = await fetch(`./samples/${sampleFile}`, { signal: ctrl.signal });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const buf = await resp.arrayBuffer();
+    if (mySeq !== loadSeq) return;
     analyzeBytes(new Uint8Array(buf), sampleFile);
   } catch (err) {
+    if (err?.name === "AbortError" || mySeq !== loadSeq) return;
     showError(`Failed to load sample ${sampleFile}: ${err.message}`);
   }
 }
@@ -710,8 +824,17 @@ function initUI() {
     btn.addEventListener("click", () => loadSample(btn.dataset.sample));
   });
 
-  document.querySelectorAll(".tab").forEach((btn) => {
+  const tabs = Array.from(document.querySelectorAll(".tab"));
+  tabs.forEach((btn, idx) => {
     btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        const next = tabs[(idx + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+        next.focus();
+        setActiveTab(next.dataset.tab);
+      }
+    });
   });
 
   const dropzone = document.getElementById("dropzone");
@@ -719,25 +842,54 @@ function initUI() {
 
   async function handleFile(file) {
     if (!file) return;
+    const mySeq = ++loadSeq;
+    if (activeFetchCtrl) {
+      activeFetchCtrl.abort();
+      activeFetchCtrl = null;
+    }
     state.activeSample = "";
     document.querySelectorAll(".sample-btn").forEach((b) => b.classList.remove("active"));
-    const buf = await file.arrayBuffer();
-    analyzeBytes(new Uint8Array(buf), file.name);
+    if (file.size > MAX_FILE_BYTES) {
+      showError(`File "${file.name}" (${fmtBytes(file.size)}) exceeds the ${fmtBytes(MAX_FILE_BYTES)} browser demo limit.`);
+      return;
+    }
+    try {
+      const buf = await file.arrayBuffer();
+      if (mySeq !== loadSeq) return;
+      analyzeBytes(new Uint8Array(buf), file.name);
+    } catch (err) {
+      if (mySeq !== loadSeq) return;
+      showError(`Failed to read file "${file.name}": ${err?.message || String(err)}`);
+    }
   }
 
-  fileInput.addEventListener("change", () => handleFile(fileInput.files?.[0]));
+  fileInput.addEventListener("change", () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = "";
+    handleFile(file);
+  });
+  dropzone.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      fileInput.click();
+    }
+  });
   dropzone.addEventListener("dragover", (e) => {
     e.preventDefault();
     dropzone.classList.add("dragover");
   });
-  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+  dropzone.addEventListener("dragleave", (e) => {
+    if (!dropzone.contains(e.relatedTarget)) {
+      dropzone.classList.remove("dragover");
+    }
+  });
   dropzone.addEventListener("drop", (e) => {
     e.preventDefault();
     dropzone.classList.remove("dragover");
     handleFile(e.dataTransfer?.files?.[0]);
   });
 
-  // Auto-load the first sample (ELF64 DWARF v5) on startup so the showcase is immediately alive
+  // Auto-load the first sample (ELF64 DWARF v5) on startup
   loadSample(SAMPLES[0].file);
 }
 

@@ -73,5 +73,78 @@ jobs:
           moon package --list
           zips=(_build/publish/*.zip)
           test "${#zips[@]}" -eq 1
+          # Ensure workspace manifest and demo assets are excluded via .moonignore
+          ! unzip -Z1 "${zips[0]}" | grep -Eq '^(moon\.work|objfiles_demo/)'
           unzip -qo "${zips[0]}" -d _build/package-check
           (cd _build/package-check && moon check --target all --deny-warn && moon test --target all --deny-warn && moon test --target all --release --deny-warn)
+
+  demo:
+    name: demo JS bundle & smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install esbuild
+        run: npm install --global esbuild@0.24.2
+
+      - name: Build demo site
+        run: ./objfiles_demo/build.sh _site
+
+      - name: Smoke test all 8 samples & app.js
+        run: |
+          node --check _site/app.js
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
+          import { inspect_binary, inspect_fat_slice, symbolize_pc } from './_site/objfiles_demo.js';
+
+          const samples = [
+            ['elf64_x86_64_d5.o', 'ELF', true],
+            ['elf64_x86_64_gz.o', 'ELF', true],
+            ['elf64_arm64_d5.o', 'ELF', true],
+            ['macho_amd64_debug', 'Mach-O', true],
+            ['macho_fat_compact.o', 'Mach-O Fat', false],
+            ['macho_amd64_rpath', 'Mach-O', false],
+            ['pe_386_dwarf.o', 'PE/COFF', true],
+            ['pe_386_imports.exe', 'PE/COFF', false],
+          ];
+          for (const [name, wantFmt, wantDwarf] of samples) {
+            const bytes = new Uint8Array(fs.readFileSync(`./_site/samples/${name}`));
+            const report = JSON.parse(inspect_binary(bytes));
+            if (!report.ok || report.format !== wantFmt || report.dwarf.available !== wantDwarf) {
+              console.error('sample failed:', name, report);
+              process.exit(1);
+            }
+            if (wantDwarf) {
+              const pc = report.dwarf.sample_pcs[0];
+              const sym = JSON.parse(symbolize_pc(bytes, pc, 0));
+              if (!sym.ok || !sym.results[0]?.file) {
+                console.error('symbolize failed:', name, sym);
+                process.exit(1);
+              }
+            }
+            if (name === 'macho_fat_compact.o') {
+              if (report.fat_arches.length !== 2) {
+                console.error('expected 2 fat slices', report.fat_arches);
+                process.exit(1);
+              }
+              const s1 = JSON.parse(inspect_fat_slice(bytes, 1));
+              if (!s1.ok || s1.active_slice !== 1) {
+                console.error('fat slice 1 failed', s1);
+                process.exit(1);
+              }
+            }
+          }
+          console.log('all 8 demo samples passed');
+          EOF

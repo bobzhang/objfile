@@ -3,7 +3,7 @@ name = "bobzhang/objfiles_demo"
 version = "0.1.0"
 
 import {
-  "bobzhang/objfile@0.1.0",
+  "bobzhang/objfile@0.1.1",
 }
 
 readme = "README.md"
