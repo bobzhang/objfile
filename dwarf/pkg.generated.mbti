@@ -167,10 +167,10 @@ pub(all) enum Class {
 pub fn Class::equal(Self, Self) -> Bool
 
 type Data
+pub fn Data::Data(abbrev? : BytesView, info? : BytesView, line? : BytesView, ranges? : BytesView, str? : BytesView) -> Self raise DwarfError
 pub fn Data::add_section(Self, String, BytesView) -> Unit
 pub fn Data::contains_pc(Self, Entry, UInt64) -> Bool raise DwarfError
 pub fn Data::line_reader(Self, Entry) -> LineReader? raise DwarfError
-pub fn Data::new(abbrev? : BytesView, info? : BytesView, line? : BytesView, ranges? : BytesView, str? : BytesView) -> Self raise DwarfError
 pub fn Data::ranges(Self, Entry) -> Array[(UInt64, UInt64)] raise DwarfError
 pub fn Data::reader(Self) -> Reader
 pub fn Data::unit_count(Self) -> Int32

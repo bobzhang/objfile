@@ -342,7 +342,7 @@ fn Data::parse_abbrev(
   let max_abbrev_fields = MIN_ABBREV_FIELDS_TOTAL +
     self.abbrev.length().to_int64() * 4L
   let data : BytesView = self.abbrev[off.to_int():]
-  let b = Buf::new(self.big_endian, unknown_format, "abbrev", off, data)
+  let b = Buf(self.big_endian, unknown_format, "abbrev", off, data)
   let m : @hashmap.HashMap[UInt32, Abbrev] = HashMap([])
   while b.remaining() > 0 {
     let id_u64 = b.uleb128()
@@ -398,7 +398,7 @@ fn Data::parse_abbrev(
 
 ///|
 fn Data::parse_units(self : Data) -> Array[CompileUnit] raise DwarfError {
-  let b = Buf::new(self.big_endian, unknown_format, "info", 0UL, self.info)
+  let b = Buf(self.big_endian, unknown_format, "info", 0UL, self.info)
   let units : Array[CompileUnit] = []
   while b.remaining() > 0 {
     let base = b.off
@@ -412,13 +412,7 @@ fn Data::parse_units(self : Data) -> Array[CompileUnit] raise DwarfError {
     // Slice unit payload first so unit header reads can never cross unit boundaries.
     let unit_off = b.off
     let unit_slice = b.bytes_view(n.to_int())
-    let ub = Buf::new(
-      self.big_endian,
-      unknown_format,
-      "info",
-      unit_off,
-      unit_slice,
-    )
+    let ub = Buf(self.big_endian, unknown_format, "info", unit_off, unit_slice)
     let vers = ub.uint16().reinterpret_as_int()
     if vers < 2 || vers > 5 {
       raise ub.err("unsupported DWARF version \{vers}")
@@ -464,7 +458,7 @@ fn Data::parse_units(self : Data) -> Array[CompileUnit] raise DwarfError {
 
 ///|
 /// Construct a new DWARF `Data` parser from raw debug sections.
-pub fn Data::new(
+pub fn Data::Data(
   abbrev~ : BytesView = b"",
   info~ : BytesView = b"",
   line~ : BytesView = b"",
@@ -599,7 +593,7 @@ fn Data::debug_addr(
     raise Decode("addr", 0UL, "offset out of range")
   }
   let off = idx * asize + addr_base
-  let b = Buf::new(self.big_endian, format, "addr", 0UL, self.addr)
+  let b = Buf(self.big_endian, format, "addr", 0UL, self.addr)
   b.skip_u64(off)
   b.addr()
 }
@@ -646,13 +640,7 @@ fn Data::read_str_cached(
   if sec[end] != b'\x00' {
     raise Decode(sec_name, str_off, "string attribute exceeds maximum length")
   }
-  let b2 = Buf::new(
-    self.big_endian,
-    format,
-    sec_name,
-    str_off,
-    sec[start:end + 1],
-  )
+  let b2 = Buf(self.big_endian, format, sec_name, str_off, sec[start:end + 1])
   let s = b2.string()
   let max_total = {
     let scaled = (
@@ -694,13 +682,7 @@ fn Data::resolve_strx(
     raise Decode("str_offsets", 0UL, "DW_FORM_strx offset out of range")
   }
   let off = str_base + idx * step
-  let b1 = Buf::new(
-    self.big_endian,
-    format,
-    "str_offsets",
-    0UL,
-    self.str_offsets,
-  )
+  let b1 = Buf(self.big_endian, format, "str_offsets", 0UL, self.str_offsets)
   b1.skip_u64(off)
   let str_off = if format.is64 { b1.uint64() } else { b1.uint32().to_uint64() }
   self.read_str_cached(false, format, str_off)
@@ -725,7 +707,7 @@ fn Data::resolve_rnglistx(
     raise Decode("rnglists", 0UL, "DW_FORM_rnglistx offset out of range")
   }
   let off = rnglists_base + idx * step
-  let b1 = Buf::new(self.big_endian, format, "rnglists", 0UL, self.rng_lists)
+  let b1 = Buf(self.big_endian, format, "rnglists", 0UL, self.rng_lists)
   b1.skip_u64(off)
   let rel = if format.is64 { b1.uint64() } else { b1.uint32().to_uint64() }
   if rel > sec_len - rnglists_base {
@@ -912,7 +894,7 @@ fn Data::collect_dwarf5_base_offsets(
   if u.vers < 5 || u.unit5 is Some(_) {
     return
   }
-  let b = Buf::new(self.big_endian, u.format(), "info", u.off, u.data)
+  let b = Buf(self.big_endian, u.format(), "info", u.off, u.data)
   if b.remaining() == 0 {
     u.unit5 = Some({
       addr_base: 0UL,
@@ -1022,7 +1004,7 @@ struct Reader {
 ///|
 /// Create a new `Reader` positioned at the start of `.debug_info`.
 pub fn Data::reader(self : Data) -> Reader {
-  let empty_buf = Buf::new(self.big_endian, unknown_format, "info", 0UL, b"")
+  let empty_buf = Buf(self.big_endian, unknown_format, "info", 0UL, b"")
   let r : Reader = {
     d: self,
     b: empty_buf,
@@ -1034,7 +1016,7 @@ pub fn Data::reader(self : Data) -> Reader {
   }
   if !self.units.is_empty() {
     let u = self.units[0]
-    r.b = Buf::new(self.big_endian, u.format(), "info", u.off, u.data)
+    r.b = Buf(self.big_endian, u.format(), "info", u.off, u.data)
   }
   r
 }
@@ -1075,7 +1057,7 @@ pub fn Reader::seek(self : Reader, off : UInt64) -> Unit raise DwarfError {
       }
     }
     self.unit = 0
-    self.b = Buf::new(self.d.big_endian, u.format(), "info", u.off, u.data)
+    self.b = Buf(self.d.big_endian, u.format(), "info", u.off, u.data)
     return
   }
   let i = self.d.offset_to_unit(off)
@@ -1093,7 +1075,7 @@ pub fn Reader::seek(self : Reader, off : UInt64) -> Unit raise DwarfError {
   }
   self.unit = i
   let rel = (off - u.off).to_int()
-  self.b = Buf::new(self.d.big_endian, u.format(), "info", off, u.data[rel:])
+  self.b = Buf(self.d.big_endian, u.format(), "info", off, u.data[rel:])
 }
 
 ///|
@@ -1115,7 +1097,7 @@ fn Reader::next_unit(self : Reader) -> Unit raise DwarfError {
     }
   }
   self.unit = next_idx
-  self.b = Buf::new(self.d.big_endian, u.format(), "info", u.off, u.data)
+  self.b = Buf(self.d.big_endian, u.format(), "info", u.off, u.data)
 }
 
 ///|
@@ -1184,7 +1166,7 @@ pub fn Reader::skip_children(self : Reader) -> Unit raise DwarfError {
       self.next_unit()
     } else {
       let end_off = self.b.off + self.b.remaining().to_uint64()
-      self.b = Buf::new(self.d.big_endian, unknown_format, "info", end_off, b"")
+      self.b = Buf(self.d.big_endian, unknown_format, "info", end_off, b"")
     }
     return
   }
@@ -1213,7 +1195,7 @@ pub fn Reader::seek_pc(self : Reader, pc : UInt64) -> Entry raise DwarfError {
       self.last_sibling = 0UL
       self.unit = u_idx
       let u = self.d.units[u_idx]
-      self.b = Buf::new(self.d.big_endian, u.format(), "info", u.off, u.data)
+      self.b = Buf(self.d.big_endian, u.format(), "info", u.off, u.data)
       self.d.collect_dwarf5_base_offsets(u)
       if self.b.remaining() > 0 {
         let (e, next_off) = match u.cached_cu {
@@ -1230,7 +1212,7 @@ pub fn Reader::seek_pc(self : Reader, pc : UInt64) -> Entry raise DwarfError {
         }
         if e.tag != 0U && self.d.entry_contains_pc(u, e, pc) {
           let rel = (next_off - u.off).to_int()
-          self.b = Buf::new(
+          self.b = Buf(
             self.d.big_endian,
             u.format(),
             "info",
@@ -1271,7 +1253,7 @@ fn Data::base_address_for_entry(
     match u.cached_cu {
       Some(cached) => cached
       None => {
-        let b = Buf::new(self.big_endian, u.format(), "info", u.off, u.data)
+        let b = Buf(self.big_endian, u.format(), "info", u.off, u.data)
         let read_e = self.read_entry(b, u)
         u.cached_cu = Some(read_e)
         u.cached_cu_next_off = b.off
@@ -1382,7 +1364,7 @@ fn Data::dwarf2_ranges_cached(
     Some(cached) => return cached
     None => ()
   }
-  let b = Buf::new(
+  let b = Buf(
     self.big_endian,
     u.format(),
     "ranges",
@@ -1436,7 +1418,7 @@ fn Data::dwarf5_ranges_cached(
     Some(cached) => return cached
     None => ()
   }
-  let b = Buf::new(self.big_endian, u.format(), "rnglists", 0UL, self.rng_lists)
+  let b = Buf(self.big_endian, u.format(), "rnglists", 0UL, self.rng_lists)
   b.skip_u64(ranges_off.reinterpret_as_uint64())
   let pairs : Array[(UInt64, UInt64)] = []
   let mut base = init_base

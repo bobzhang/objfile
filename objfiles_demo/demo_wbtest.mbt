@@ -111,7 +111,7 @@ test "DWARF demo regressions: DW_AT_abstract_origin, unterminated CU depth reset
   info[38] = b'\x10' // low_pc = 0x1010
   info[41] = b'\x20'
   info[42] = b'\x10' // high_pc = 0x1020
-  let d = @dwarf.Data::new(abbrev~, info=Bytes::from_array(info))
+  let d = @dwarf.Data(abbrev~, info=Bytes::from_array(info))
   let cu = d.reader().seek_pc(0x1014UL)
   @test.assert_eq(find_dwarf_function(d, cu, 0x1014UL), "inlined_fn")
 
@@ -119,7 +119,7 @@ test "DWARF demo regressions: DW_AT_abstract_origin, unterminated CU depth reset
   let ab_unterm : Bytes = b"\x01\x11\x01\x00\x00\x00"
   // Two CUs back-to-back, each 12B: unit_len=8, vers=4, abbrev=0, asize=4, id=1 (no null child terminator!)
   let info_unterm : Bytes = b"\x08\x00\x00\x00\x04\x00\x00\x00\x00\x00\x04\x01\x08\x00\x00\x00\x04\x00\x00\x00\x00\x00\x04\x01"
-  let d_unterm = @dwarf.Data::new(abbrev=ab_unterm, info=info_unterm)
+  let d_unterm = @dwarf.Data(abbrev=ab_unterm, info=info_unterm)
   let budget : Ref[Int32] = { val: MAX_UI_JSON_STR_BYTES, }
   let j = build_dwarf_json(Ok(d_unterm), budget)
   match j {
@@ -154,7 +154,7 @@ test "DWARF demo regressions: DW_AT_abstract_origin, unterminated CU depth reset
     info_cap[p + 1] = b'\x03' // variable (children=0)
     info_cap[p + 2] = b'\x00' // end subprogram children
   }
-  let d_cap = @dwarf.Data::new(abbrev=ab_cap, info=Bytes::from_array(info_cap))
+  let d_cap = @dwarf.Data(abbrev=ab_cap, info=Bytes::from_array(info_cap))
   let budget2 : Ref[Int32] = { val: MAX_UI_JSON_STR_BYTES, }
   let j_cap = build_dwarf_json(Ok(d_cap), budget2)
   match j_cap {

@@ -50,7 +50,7 @@ test "DWARF v4 DIE reader, skip_children, seek, ranges, and line table" {
   //     DW_LNE_end_sequence (0, 1, 1) (3B) -> 11+2+1+2+3 = 19B
   //   unit_length = 2 + 4 + 29 + 19 = 54 (0x36)
   let line : Bytes = b"\x36\x00\x00\x00\x04\x00\x1d\x00\x00\x00\x01\x01\x01\xfb\x0e\x0d\x00\x01\x01\x01\x01\x00\x00\x00\x01\x00\x00\x01\x00app.c\x00\x00\x00\x00\x00\x00\x09\x02\x00\x10\x00\x00\x00\x00\x00\x00\x03\x09\x01\x02\x20\x00\x01\x01"
-  let d = @dwarf.Data::new(abbrev~, info~, line~)
+  let d = @dwarf.Data(abbrev~, info~, line~)
   inspect(d.unit_count(), content="1")
   let r = d.reader()
   inspect(r.address_size(), content="8")
@@ -105,7 +105,7 @@ test "DWARF v4 DIE reader, skip_children, seek, ranges, and line table" {
 ///|
 test "DWARF adversarial: truncated info, bad version, LEB128 overflow, huge DWARF5 line file count" {
   let e1 = try {
-    ignore(@dwarf.Data::new(info=b"\x01\x02"))
+    ignore(@dwarf.Data(info=b"\x01\x02"))
     ""
   } catch {
     err => err.to_string()
@@ -116,7 +116,7 @@ test "DWARF adversarial: truncated info, bad version, LEB128 overflow, huge DWAR
   let bad_abbrev : Bytes = b"\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01"
   let minimal_info : Bytes = b"\x07\x00\x00\x00\x04\x00\x00\x00\x00\x00\x08"
   let e2 = try {
-    ignore(@dwarf.Data::new(abbrev=bad_abbrev, info=minimal_info))
+    ignore(@dwarf.Data(abbrev=bad_abbrev, info=minimal_info))
     ""
   } catch {
     err => err.to_string()
@@ -131,7 +131,7 @@ test "DWARF adversarial: truncated info, bad version, LEB128 overflow, huge DWAR
   let info2 : Bytes = b"\x0c\x00\x00\x00\x04\x00\x00\x00\x00\x00\x08\x01\x00\x00\x00\x00"
   // DWARF 5 line header with dir_fmt count=1 (LNCT_PATH, FORM_STRING), dir_count = 0x1000000 (ULEB128: 0x80 0x80 0x80 0x08)
   let bomb_line : Bytes = b"\x21\x00\x00\x00\x05\x00\x08\x00\x19\x00\x00\x00\x01\x01\x01\xfb\x0e\x0d\x00\x01\x01\x01\x01\x00\x00\x00\x01\x00\x00\x01\x01\x01\x08\x80\x80\x80\x08"
-  let d2 = @dwarf.Data::new(abbrev=abbrev2, info=info2, line=bomb_line)
+  let d2 = @dwarf.Data(abbrev=abbrev2, info=info2, line=bomb_line)
   let r2 = d2.reader()
   let cu = match r2.next() {
     Some(e) => e
@@ -155,7 +155,7 @@ test "DWARF regression: P0-1 18-byte line underflow, P0-4 empty-fmt bomb, P0-5/P
   let abbrev : Bytes = b"\x01\x11\x00\x10\x17\x00\x00\x00"
   let info : Bytes = b"\x0c\x00\x00\x00\x04\x00\x00\x00\x00\x00\x08\x01\x00\x00\x00\x00"
   let line_underflow : Bytes = b"\x02\x00\x00\x00\x04\x00\x00\x00\x00\x00\x01\x01\x01\xfb\x0e\x01\x00\x00"
-  let d = @dwarf.Data::new(abbrev~, info~, line=line_underflow)
+  let d = @dwarf.Data(abbrev~, info~, line=line_underflow)
   let r = d.reader()
   let cu = match r.next() {
     Some(e) => e
@@ -174,7 +174,7 @@ test "DWARF regression: P0-1 18-byte line underflow, P0-4 empty-fmt bomb, P0-5/P
 
   // P0-4 #4: DWARF 5 empty-format line header (dir_fmt=0, dir_count=0x100000) must fail
   let empty_fmt_line : Bytes = b"\x20\x00\x00\x00\x05\x00\x08\x00\x18\x00\x00\x00\x01\x01\x01\xfb\x0e\x0d\x00\x01\x01\x01\x01\x00\x00\x00\x01\x00\x00\x01\x00\x80\x80\x40\x00\x00"
-  let d_ef = @dwarf.Data::new(abbrev~, info~, line=empty_fmt_line)
+  let d_ef = @dwarf.Data(abbrev~, info~, line=empty_fmt_line)
   let cu_ef = match d_ef.reader().next() {
     Some(e) => e
     None => abort("missing cu")
@@ -201,7 +201,7 @@ test "DWARF regression: P0-1 18-byte line underflow, P0-4 empty-fmt bomb, P0-5/P
   // .debug_str_offsets: 8-byte header (garbage 0xFFs) + entry 0 = offset 0 (4B LE)
   let d5_stroff : Bytes = b"\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00\x00\x00"
   let d5_str : Bytes = b"hello_d5.c\x00"
-  let d5 = @dwarf.Data::new(abbrev=d5_abbrev, info=d5_info, str=d5_str)
+  let d5 = @dwarf.Data(abbrev=d5_abbrev, info=d5_info, str=d5_str)
   d5.add_section(".debug_str_offsets", d5_stroff)
   let cu5 = match d5.reader().next() {
     Some(e) => e
@@ -213,11 +213,7 @@ test "DWARF regression: P0-1 18-byte line underflow, P0-4 empty-fmt bomb, P0-5/P
   let d5_bad_abbrev : Bytes = b"\x01\x11\x00\x03\x25\x72\x0d\x00\x00\x00"
   // SLEB128(-8) = 0x78 (1 byte) -> unit_len = 8 + 3 = 11 (0x0b)
   let d5_bad_info : Bytes = b"\x0b\x00\x00\x00\x05\x00\x01\x08\x00\x00\x00\x00\x01\x02\x78"
-  let d5_bad = @dwarf.Data::new(
-    abbrev=d5_bad_abbrev,
-    info=d5_bad_info,
-    str=d5_str,
-  )
+  let d5_bad = @dwarf.Data(abbrev=d5_bad_abbrev, info=d5_bad_info, str=d5_str)
   d5_bad.add_section(".debug_str_offsets", d5_stroff)
   let e_bad_base = try {
     ignore(d5_bad.reader().next())
@@ -232,7 +228,7 @@ test "DWARF regression: P0-1 18-byte line underflow, P0-4 empty-fmt bomb, P0-5/P
 
   // P2-3: non-zero segment_selector_size and opcode_base == 0 rejected
   let bad_seg_line : Bytes = b"\x10\x00\x00\x00\x05\x00\x08\x02\x08\x00\x00\x00\x01\x01\x01\xfb\x0e\x01\x00\x00"
-  let d_seg = @dwarf.Data::new(abbrev~, info~, line=bad_seg_line)
+  let d_seg = @dwarf.Data(abbrev~, info~, line=bad_seg_line)
   let cu_seg = match d_seg.reader().next() {
     Some(e) => e
     None => abort("missing cu")
@@ -274,7 +270,7 @@ test "DWARF regression: P0-1 18-byte line underflow, P0-4 empty-fmt bomb, P0-5/P
   }
   let e_ab = try {
     ignore(
-      @dwarf.Data::new(
+      @dwarf.Data(
         abbrev=Bytes::from_array(abbrev_bomb),
         info=Bytes::from_array(info_bomb),
       ),
@@ -306,11 +302,7 @@ test "DWARF regression: P0-1 18-byte line underflow, P0-4 empty-fmt bomb, P0-5/P
   for i = 0; i < hdr_prefix.length(); i = i + 1 {
     line_bomb[12 + i] = hdr_prefix[i]
   }
-  let d_lnct = @dwarf.Data::new(
-    abbrev~,
-    info~,
-    line=Bytes::from_array(line_bomb),
-  )
+  let d_lnct = @dwarf.Data(abbrev~, info~, line=Bytes::from_array(line_bomb))
   d_lnct.add_section(".debug_line_str", Bytes::from_array(big_lstr))
   let cu_lnct = match d_lnct.reader().next() {
     Some(e) => e
@@ -357,7 +349,7 @@ test "DWARF regression: P0-1 18-byte line underflow, P0-4 empty-fmt bomb, P0-5/P
     dot_line[lp + 5] = b'\x00'
     lp += 6
   }
-  let d_dot = @dwarf.Data::new(abbrev~, info~, line=Bytes::from_array(dot_line))
+  let d_dot = @dwarf.Data(abbrev~, info~, line=Bytes::from_array(dot_line))
   let cu_dot = match d_dot.reader().next() {
     Some(e) => e
     None => abort("missing cu")
@@ -389,7 +381,7 @@ test "DWARF regression: Opus P0-1 strp cache, P0-2 600-CU C++, P1-6 sticky error
   for i = 0; i < n_dies; i = i + 1 {
     info[11 + i * 5] = b'\x01'
   }
-  let d = @dwarf.Data::new(
+  let d = @dwarf.Data(
     abbrev~,
     info=Bytes::from_array(info),
     str=Bytes::from_array(big_str),
@@ -405,7 +397,7 @@ test "DWARF regression: Opus P0-1 strp cache, P0-2 600-CU C++, P1-6 sticky error
   // Single string > 1 MiB in .debug_str is rejected cleanly
   let huge_str = FixedArray::make(1048578, b'X')
   huge_str[1048577] = b'\x00'
-  let d_huge = @dwarf.Data::new(
+  let d_huge = @dwarf.Data(
     abbrev~,
     info=Bytes::from_array(info),
     str=Bytes::from_array(huge_str),
@@ -447,7 +439,7 @@ test "DWARF regression: Opus P0-1 strp cache, P0-2 600-CU C++, P1-6 sticky error
     big_info[ip + 9] = ((ab_base >> 24) & 0xFF).to_byte()
     big_info[ip + 10] = b'\x08' // asize = 8
   }
-  let d_cpp = @dwarf.Data::new(
+  let d_cpp = @dwarf.Data(
     abbrev=Bytes::from_array(big_ab),
     info=Bytes::from_array(big_info),
   )
@@ -455,7 +447,7 @@ test "DWARF regression: Opus P0-1 strp cache, P0-2 600-CU C++, P1-6 sticky error
 
   // Opus P1-6: Reader errors must be sticky until seek()
   let bad_info : Bytes = b"\x08\x00\x00\x00\x04\x00\x00\x00\x00\x00\x08\x63"
-  let d_bad = @dwarf.Data::new(abbrev~, info=bad_info)
+  let d_bad = @dwarf.Data(abbrev~, info=bad_info)
   let rb = d_bad.reader()
   let e1 = try {
     ignore(rb.next())
@@ -514,7 +506,7 @@ test "DWARF regression: Opus P0-1 strp cache, P0-2 600-CU C++, P1-6 sticky error
     rng_sec[p + 8] = (hi & 0xFF).to_byte()
     rng_sec[p + 9] = ((hi >> 8) & 0xFF).to_byte()
   }
-  let d_rng = @dwarf.Data::new(
+  let d_rng = @dwarf.Data(
     abbrev=ab_rng,
     info=Bytes::from_array(rng_info),
     ranges=Bytes::from_array(rng_sec),
@@ -532,7 +524,7 @@ test "DWARF regression: Opus P0-1 strp cache, P0-2 600-CU C++, P1-6 sticky error
   let ab_skip : Bytes = b"\x01\x11\x01\x00\x00\x00"
   // CU with unit_len=9 (7B header + 1B abbrev_id=1 + 1B invalid abbrev_id=99)
   let info_skip : Bytes = b"\x09\x00\x00\x00\x04\x00\x00\x00\x00\x00\x08\x01\x63"
-  let d_skip = @dwarf.Data::new(abbrev=ab_skip, info=info_skip)
+  let d_skip = @dwarf.Data(abbrev=ab_skip, info=info_skip)
   let r_skip = d_skip.reader()
   let cu_skip = match r_skip.next() {
     Some(e) => e
@@ -567,7 +559,7 @@ test "DWARF regression: Opus P0-1 strp cache, P0-2 600-CU C++, P1-6 sticky error
     base_info[p + 12] = (roff & 0xFF).to_byte()
     base_info[p + 13] = ((roff >> 8) & 0xFF).to_byte()
   }
-  let d_base = @dwarf.Data::new(
+  let d_base = @dwarf.Data(
     abbrev=ab_rng,
     info=Bytes::from_array(base_info),
     ranges=Bytes::from_array(base_rng),
@@ -589,7 +581,7 @@ test "DWARF regression: Opus P0-1 strp cache, P0-2 600-CU C++, P1-6 sticky error
   wide_rng[16 + 1] = b'\x80'
   wide_rng[16 + 9] = b'\x90'
   let wide_info : Bytes = b"\x0C\x00\x00\x00\x04\x00\x00\x00\x00\x00\x08\x01\x00\x00\x00\x00"
-  let d_wide = @dwarf.Data::new(
+  let d_wide = @dwarf.Data(
     abbrev=ab_rng,
     info=wide_info,
     ranges=Bytes::from_array(wide_rng),

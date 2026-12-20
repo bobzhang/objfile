@@ -59,7 +59,7 @@ priv struct Buf {
 }
 
 ///|
-fn Buf::new(
+fn Buf::Buf(
   big_endian : Bool,
   format : UnitFormat,
   name : String,
