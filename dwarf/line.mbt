@@ -297,7 +297,7 @@ pub fn Data::line_reader(
     raise Decode("line", off.reinterpret_as_uint64(), "no unit for entry")
   }
   let u = self.units[uidx]
-  let buf = Buf::new(
+  let buf = Buf(
     self.big_endian,
     u.format(),
     "line",
@@ -405,9 +405,9 @@ fn LineReader::read_lnct(
         }
         if lf.lnct == LNCT_PATH {
           let b1 = if lf.form == FORM_STRP {
-            Buf::new(self.buf.big_endian, self.buf.format, "str", 0UL, self.str)
+            Buf(self.buf.big_endian, self.buf.format, "str", 0UL, self.str)
           } else {
-            Buf::new(
+            Buf(
               self.buf.big_endian,
               self.buf.format,
               "line_str",
@@ -518,7 +518,7 @@ fn LineReader::read_header(
   // Clamp buffer strictly to unit_len so header reads cannot overrun end_offset.
   let unit_start_off = self.buf.off
   let unit_slice = self.buf.bytes_view(unit_len.to_int())
-  self.buf = Buf::new(
+  self.buf = Buf(
     self.buf.big_endian,
     self.buf.format,
     "line",
@@ -556,7 +556,7 @@ fn LineReader::read_header(
   // Clamp buffer strictly to header_len while parsing the header fields.
   let hdr_body_off = self.buf.off
   let hdr_body = self.buf.bytes_view(header_len.to_int())
-  self.buf = Buf::new(
+  self.buf = Buf(
     self.buf.big_endian,
     self.buf.format,
     "line",
@@ -676,7 +676,7 @@ fn LineReader::reset_state(self : LineReader) -> Unit {
 pub fn LineReader::reset(self : LineReader) -> Unit {
   let start = self.program_offset.to_int()
   let end = self.end_offset.to_int()
-  self.buf = Buf::new(
+  self.buf = Buf(
     self.buf.big_endian,
     self.buf.format,
     "line",
@@ -710,7 +710,7 @@ pub fn LineReader::seek(self : LineReader, pos : LineReaderPos) -> Unit {
   }
   let start = pos.off.to_int()
   let end = self.end_offset.to_int()
-  self.buf = Buf::new(
+  self.buf = Buf(
     self.buf.big_endian,
     self.buf.format,
     "line",

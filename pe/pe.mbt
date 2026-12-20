@@ -1079,7 +1079,7 @@ pub fn File::dwarf(self : File) -> @dwarf.Data raise PeError {
   let line = load("line")
   let ranges = load("ranges")
   let str = load("str")
-  let d = @dwarf.Data::new(abbrev~, info~, line~, ranges~, str~) catch {
+  let d = @dwarf.Data(abbrev~, info~, line~, ranges~, str~) catch {
     err => raise Format(err.to_string())
   }
   for

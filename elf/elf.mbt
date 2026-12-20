@@ -529,7 +529,7 @@ priv struct StrtabCache {
 }
 
 ///|
-fn StrtabCache::new(section : BytesView) -> StrtabCache {
+fn StrtabCache::StrtabCache(section : BytesView) -> StrtabCache {
   let mut last_nul = section.length() - 1
   while last_nul >= 0 && section[last_nul] != b'\x00' {
     last_nul -= 1
@@ -873,7 +873,7 @@ pub fn parse(input : BytesView) -> File raise ElfError {
         raise Format("invalid ELF section name string table type")
       }
       let shstrtab = shstr.data()
-      let str_cache = StrtabCache::new(shstrtab)
+      let str_cache = StrtabCache(shstrtab)
       for i = 0; i < sections.length(); i = i + 1 {
         let name = match str_cache.get(name_indices[i].to_uint64()) {
           Some(s) => s
@@ -959,7 +959,7 @@ fn File::get_symbols(self : File, typ : UInt32) -> Array[Symbol] raise ElfError 
     raise Format("symbol section length is not a multiple of symbol size")
   }
   let strdata = self.string_table_with_budget(sec.link, budget_rem)
-  let str_cache = StrtabCache::new(strdata)
+  let str_cache = StrtabCache(strdata)
   let count = data.length() / sym_size
   if count <= 1 {
     return []
@@ -1070,7 +1070,7 @@ pub fn File::dyn_string(
     raise Format("dynamic section length is not a multiple of entry size")
   }
   let str = self.string_table(ds.link)
-  let str_cache = StrtabCache::new(str)
+  let str_cache = StrtabCache(str)
   let be = self.header.data_order == BigEndian
   let all : Array[String] = []
   let mut p = 0
@@ -1486,7 +1486,7 @@ pub fn File::dwarf(self : File) -> @dwarf.Data raise ElfError {
   let line = load("line")
   let ranges = load("ranges")
   let str = load("str")
-  let d = @dwarf.Data::new(abbrev~, info~, line~, ranges~, str~) catch {
+  let d = @dwarf.Data(abbrev~, info~, line~, ranges~, str~) catch {
     err => raise Format(err.to_string())
   }
   for
